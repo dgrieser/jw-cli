@@ -354,7 +354,7 @@ func (s *Server) apiMediaCategories(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, "%s", err)
 		return
 	}
-	cats, err := s.svc.Mediator.RootCategories(r.Context(), lng.Symbol)
+	cats, err := s.svc.RootCategories(r.Context(), lng.Symbol)
 	if err != nil {
 		failJSON(w, r, err)
 		return

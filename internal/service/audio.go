@@ -45,7 +45,13 @@ func (s *Service) Category(ctx context.Context, lang, key string, limit, offset 
 	if base, ok := strings.CutSuffix(key, describedKey); ok && base != "" {
 		return s.describedCategory(ctx, lang, base, key)
 	}
-	cat, err := s.Mediator.Category(ctx, lang, key, limit, offset)
+	var cat model.Category
+	var err error
+	if key == FeaturedCategory {
+		cat, err = s.featured(ctx, lang, limit, offset)
+	} else {
+		cat, err = s.Mediator.Category(ctx, lang, key, limit, offset)
+	}
 	if err != nil {
 		return cat, err
 	}

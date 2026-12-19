@@ -369,6 +369,14 @@ catalog's list of its media. Walking the tree from the top reaches every
 medium of the catalog (5,262 in English when this was written, 4,779 before).
 A catalog that cannot be read leaves the tree as the mediator lists it.
 
+The top of the tree leaves out the app's groupings that hold nothing found
+elsewhere ("All Videos", "Midweek Meeting Videos"), in `jw media browse` and
+on the web server alike. The featured videos of the set-top boxes are listed
+as Featured's own, after its videos (one of them is in no other category).
+What is new (`jw new`, `/latest`) walks every top category, so a medium only
+one of them holds ("Other", "Satellite", the monthly programs by year) is
+found too.
+
 Every video and audio row of a listing shows its LANK, which `jw media info`,
 `jw media text` and `jw download` take. `jw open <n>` prints a row's page on
 jw.org — a category's too. `jw show <n>` prints an item's details like `jw media

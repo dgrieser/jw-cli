@@ -19,8 +19,27 @@ import (
 // morning worship, the songs. What the media library published since a day
 // is found by walking its whole category tree instead.
 
-// mediaLibraries are the roots of the category tree the media are in.
+// mediaLibraries are the roots of the category tree the media are in, when
+// the top of the tree cannot be read. Read, every top category is walked:
+// some media are in no category below these two (the "Other" videos, the
+// monthly programs by year, featured lists of their own).
 var mediaLibraries = []string{"VideoOnDemand", "Audio"}
+
+// mediaRoots are the top categories the walk starts from: all of them, or
+// mediaLibraries when the top cannot be read.
+func (s *Service) mediaRoots(ctx context.Context, lang string) []string {
+	cats, err := s.Mediator.RootCategories(ctx, lang)
+	if err != nil || len(cats) == 0 {
+		return mediaLibraries
+	}
+	keys := make([]string, 0, len(cats))
+	for _, c := range cats {
+		if c.Key != describedLibrary {
+			keys = append(keys, c.Key)
+		}
+	}
+	return keys
+}
 
 // describedLibrary is the category of the videos with audio descriptions:
 // the library's videos again, described, which a list of what is new would
@@ -74,7 +93,7 @@ func (s *Service) RecentMedia(ctx context.Context, lang string, since time.Time)
 			}
 		}
 	}
-	for _, key := range mediaLibraries {
+	for _, key := range s.mediaRoots(ctx, lang) {
 		wg.Go(func() { walk(key, 0) })
 	}
 	wg.Wait()
