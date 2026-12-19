@@ -40,7 +40,10 @@ type Flags struct {
 	BaseCDN   string
 	BaseJWOrg string
 	BaseWOL   string
-	CacheDir  string
+	// BaseApp is app.jw-cdn.org; when only BaseCDN is overridden, the
+	// catalogs are asked of it too, so a mock server stands for both
+	BaseApp  string
+	CacheDir string
 	// CacheTTL is how long what upstream answered is used as is before a HEAD
 	// request checks whether it changed; zero checks on every use.
 	CacheTTL time.Duration
@@ -174,7 +177,10 @@ func (a *App) init() {
 	a.once.Do(func() {
 		base := httpx.DefaultBaseURLs()
 		if a.Flags.BaseCDN != "" {
-			base.CDN = a.Flags.BaseCDN
+			base.CDN, base.App = a.Flags.BaseCDN, a.Flags.BaseCDN
+		}
+		if a.Flags.BaseApp != "" {
+			base.App = a.Flags.BaseApp
 		}
 		if a.Flags.BaseJWOrg != "" {
 			base.JWOrg = a.Flags.BaseJWOrg
@@ -205,11 +211,11 @@ func (a *App) init() {
 			opts = append(opts, httpx.WithBackgroundRevalidation())
 		}
 		a.http = httpx.New(opts...)
-		a.mediator = mediator.New(a.http)
+		a.mediator = mediator.NewCached(a.http, a.cache)
 		a.pubmedia = pubmedia.New(a.http)
 		a.search = search.New(a.http)
 		a.wol = wol.New(a.http, a.cache)
-		a.jworg = jworg.New(a.http)
+		a.jworg = jworg.NewCached(a.http, a.cache)
 		a.resolver = &lang.Resolver{Source: a.mediator, Cache: a.cache}
 		a.svc = &service.Service{
 			HTTP: a.http, Cache: a.cache,

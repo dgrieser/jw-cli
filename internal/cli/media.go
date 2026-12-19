@@ -58,7 +58,7 @@ Examples:
 			var items []model.Result
 			header := ""
 			if key == "" {
-				cats, err := a.Mediator().RootCategories(cmd.Context(), lng.Symbol)
+				cats, err := a.Service().RootCategories(cmd.Context(), lng.Symbol)
 				if err != nil {
 					return err
 				}

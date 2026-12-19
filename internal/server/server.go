@@ -176,6 +176,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/pub/library", s.apiPubLibrary)
 	mux.HandleFunc("GET /api/v1/pub/library/{path...}", s.apiPubLibrary)
 	mux.HandleFunc("GET /api/v1/pub/publication/{path...}", s.apiPubPublication)
+	mux.HandleFunc("GET /api/v1/pub/site", s.apiPubSite)
+	mux.HandleFunc("GET /api/v1/pub/site/{path...}", s.apiPubSite)
 	mux.HandleFunc("GET /api/v1/glossary", s.apiGlossary)
 	mux.HandleFunc("GET /api/v1/dailytext", s.apiDailyText)
 	mux.HandleFunc("GET /api/v1/latest", s.apiLatest)
@@ -229,6 +231,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /pub", s.uiPubRoot)
 	mux.HandleFunc("GET /pub/library/{path...}", s.uiPubLibrary)
 	mux.HandleFunc("GET /pub/publication/{path...}", s.uiPubPublication)
+	mux.HandleFunc("GET /pub/site", s.uiPubSite)
+	mux.HandleFunc("GET /pub/site/{path...}", s.uiPubSite)
 
 	// accounts: sign-in, registration, the admin pages and the setup
 	if s.authOn() {

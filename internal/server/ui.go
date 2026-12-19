@@ -956,7 +956,7 @@ const (
 	mediaShelfLimit   = 24
 )
 
-var mediaShelfCategories = []string{"FeaturedLibraryLanding", mediaLatestCategory}
+var mediaShelfCategories = []string{service.FeaturedCategory, mediaLatestCategory}
 
 // mediaRowCategories are the categories the media start page shows as a
 // featured video and as carousels, in order.
@@ -995,14 +995,14 @@ func (s *Server) uiMedia(w http.ResponseWriter, r *http.Request) {
 	var wg sync.WaitGroup
 	for i, key := range keys {
 		wg.Go(func() {
-			if cat, err := s.svc.Mediator.Category(r.Context(), lng.Symbol, key, mediaRowLimit(key), 0); err == nil {
+			if cat, err := s.svc.Category(r.Context(), lng.Symbol, key, mediaRowLimit(key), 0); err == nil {
 				featured[i] = cat
 			}
 		})
 	}
 	var recent []model.MediaItem
 	wg.Go(func() { recent = s.latest(r.Context(), lng.Symbol) })
-	cats, err := s.svc.Mediator.RootCategories(r.Context(), lng.Symbol)
+	cats, err := s.svc.RootCategories(r.Context(), lng.Symbol)
 	wg.Wait()
 	if err != nil {
 		s.failUI(w, r, err)
@@ -1022,7 +1022,8 @@ func (s *Server) uiMedia(w http.ResponseWriter, r *http.Request) {
 		}
 		media := cat.Media
 		if cat.Key == mediaLatestCategory {
-			media = service.MergeRecent(media, recent)
+			// as jw.org's row: without the copies with audio descriptions
+			media = service.MergeRecent(media, service.Undescribed(recent))
 		}
 		row := s.resultViews(service.MediaToResults(media), page.Lang)
 		// a row named like the section before it carries that section on
@@ -1032,7 +1033,9 @@ func (s *Server) uiMedia(w http.ResponseWriter, r *http.Request) {
 		}
 		page.Sections = append(page.Sections, mediaSection{Heading: cat.Name, Rows: [][]resultView{row}})
 	}
-	cats = slices.DeleteFunc(cats, func(c model.Category) bool { return featuredCategory(c.Key) })
+	cats = slices.DeleteFunc(cats, func(c model.Category) bool {
+		return featuredCategory(c.Key)
+	})
 	page.Items = s.resultViews(service.CategoriesToResults(cats), page.Lang)
 	s.render(w, http.StatusOK, "media", page)
 }

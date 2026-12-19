@@ -117,7 +117,7 @@ func (s *Server) findLatest(ctx context.Context, lang string) ([]model.MediaItem
 		// jw.org's rows, for the cache to have them as current as the rest
 		var wg sync.WaitGroup
 		for _, key := range mediaRowCategories() {
-			wg.Go(func() { _, _ = s.svc.Mediator.Category(ctx, lang, key, mediaRowLimit(key), 0) })
+			wg.Go(func() { _, _ = s.svc.Category(ctx, lang, key, mediaRowLimit(key), 0) })
 		}
 		// and jw.org's page of what is new, which the page of what is new
 		// and the publications' row of the latest show

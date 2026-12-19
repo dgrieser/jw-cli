@@ -353,6 +353,42 @@ jw media text pub-mwbv_202705_1_VIDEO        # a video's transcript
 jw media text pub-sjjc_1_AUDIO --timestamps  # each line's time in the recording
 ```
 
+The tree is the whole media library, not only what jw.org's video page
+lists. The mediator is asked as the JW Library app asks it, which lists more
+at the top (the monthly programs by year, the Governing Body updates, the
+dramas and dramatic Bible readings, the convention releases, the teaching
+toolbox). And some categories it lists under no parent at all — the
+conventions of past years and their audio, the dramatic Bible readings, the
+audio dramas, the soundtracks, the audio of the monthly programs, the
+whiteboard animations — though it answers for them by key. The JW Library
+media catalog (`app.jw-cdn.org/catalogs/media/{lang}.json.gz`) names every
+category with its parent, so a category's subcategories are the ones the
+mediator lists followed by the ones only the catalog names under it; a
+category the mediator does not have at all (`LatestAudioVideo`) is made of the
+catalog's list of its media. Walking the tree from the top reaches every
+medium of the catalog (5,262 in English when this was written, 4,779 before).
+A catalog that cannot be read leaves the tree as the mediator lists it.
+
+The top of the tree leaves out the app's groupings that hold nothing found
+elsewhere ("All Videos", "Midweek Meeting Videos"), in `jw media browse` and
+on the web server alike. The featured videos of the set-top boxes are listed
+as Featured's own, after its videos (one of them is in no other category).
+What is new (`jw new`, `/latest`) walks every top category, so a medium only
+one of them holds ("Other", "Satellite", the monthly programs by year) is
+found too, and so are the audio tracks pub-media has of a publication and
+the mediator does not list. Such a track is dated by when its file last
+changed: where the mediator lists the same key, its date counts instead, and
+a track is not out before its publication's first medium (files are made
+ready before a release).
+
+A recording released in several forms comes once: the video and the audio of
+a talk or a song, a song in each album it is on, a copy with audio
+descriptions and its original. Forms released within four days of each other
+count as released together; one that came out on its own later — the audio
+of an older video, an older video described lately — is listed as a release
+of its own. The latest videos on the media page leave all copies with audio
+descriptions out.
+
 Every video and audio row of a listing shows its LANK, which `jw media info`,
 `jw media text` and `jw download` take. `jw open <n>` prints a row's page on
 jw.org — a category's too. `jw show <n>` prints an item's details like `jw media
@@ -401,6 +437,33 @@ jw pub w --issue 202405 --download -d out/   # download instead of listing
 jw download pub-jwbcov_201505_1_VIDEO -q 720p --subtitles
 jw download w --issue 202405 -F PDF
 ```
+
+### jw.org's own pages
+
+```sh
+jw site                                      # the top of jw.org, by section
+jw site news/region                          # the news, by country
+jw site https://www.jw.org/en/medical-library/
+jw site 3                                    # section 3 of the last listing
+jw show 5                                    # read page 5
+```
+
+Much of jw.org is in no publication of the Online Library and in no category
+of the media library: the news, the articles of "Bible Teachings" and "About
+Us" that no article series collects, the medical library, the pages of each
+country, the help for the site and the apps. `jw site` browses them — and the
+rest of the site with them — as jw.org's sitemap of the language lists them
+(`/{locale}/sitemap.xml`): a page whose address others are below is a
+section. Sections come first, each with the number of pages below it, then
+the pages, newest first where they changed on different days. The sitemap
+names a page by its address alone, so a page is titled after it ("Major
+Earthquake Strikes Albania") until `jw show` reads it.
+
+Together the three trees reach the content of both sites: the publication
+tree of the web server (`/pub`, wol's library: every publication of the JW
+Library catalog), the media tree (`jw media browse`: every medium of the
+JW Library media catalog), and the site tree (`jw site`: every page of
+jw.org's sitemap). The Bible is read from wol's bibles (`jw bible`).
 
 ### Other
 
@@ -1125,6 +1188,16 @@ no counterpart in the language asked for leads back to the start page. A publica
 publication up by symbol, document id, issue, book or track
 stays with `jw pub` and `GET /api/v1/pub`.
 
+After wol's categories the start page leads to **jw.org** (`/pub/site`): the
+site's own pages as its sitemap lays them out — the news by country, the
+medical library, the pages of each country, the help — which are in no
+publication of the library and no category of the media. A section lists its
+sections, each with the number of pages below it, then its pages, newest first
+where they changed on different days; a page opens in the reader. These
+addresses are jw.org's own, in the words of the language
+(`/pub/site/news/region/albania`); one the language's site does not have leads
+back to the top of the tree. See `jw site`.
+
 The **What's new** page (`/latest`) puts together what the site published
 lately, by day and newest first: jw.org's page of what is new ("Neu auf
 jw.org": articles, publications, news) and the media library's latest media,
@@ -1238,6 +1311,7 @@ Every endpoint below needs an [API key](#api-keys) (`Authorization: Bearer
 | `GET /api/v1/pub` | `pub` or `docid`*, `issue`, `booknum`, `track`, `fileformat`, `allLangs=true` | `jw pub` |
 | `GET /api/v1/pub/library[/{path}]` | — | — (wol `/library/`: the categories, or the category, year or issue at the English `path`) |
 | `GET /api/v1/pub/publication/{path}` | — | — (wol `/publication/`: a publication's table of contents; `404` for one wol does not have) |
+| `GET /api/v1/pub/site[/{path}]` | — | `jw site` (jw.org's sitemap as a tree: a page with its sections and pages; `404` for a path the site has not) |
 | `GET /api/v1/glossary` | — | — (the words the glossaries of the language explain: `books` (the study bible's glossary, Insight, the Research Guide, as the library titles them), `terms` (`t` the word, `b` its book, `d` the document explaining it, `n` the entry's title when it is more than the word), `docURL` (a document's address without its docid), how words are matched (`caseSensitive`, `suffixes`), and `common`, the docids of the entries left out as words of every day. Read off the tables of contents once a week, like `/bible/reading`; `partial` when some of them could not be read. A language not in `--glossary-langs` has no terms) |
 | `GET /api/v1/dailytext` | `date`, `format`, `unfold`, `force=1`, `urls=0` | `jw dailytext` |
 | `GET /api/v1/meetings[/{midweek\|weekend}]` | `date`, `format`, `unfold`, `force=1`, `urls=0` | `jw meetings ...` (also `mid`/`mw`, `we`/`wt`) |
@@ -1459,6 +1533,8 @@ differently. A test that counts upstream requests runs its command once, with
 | Backend | Used for |
 |---|---|
 | `b.jw-cdn.org/apis/mediator/v1` | media categories, items, language list |
+| `www.jw.org/{locale}/sitemap.xml` | the site tree of `jw site` and `/pub/site` |
+| `app.jw-cdn.org/catalogs/media` | the JW Library media catalog: the categories the mediator lists nowhere |
 | `b.jw-cdn.org/apis/pub-media/GETPUBMEDIALINKS` | publication download links |
 | `b.jw-cdn.org/apis/search` + `/tokens/jworg.jwt` | unified search (anonymous JWT, auto-refreshed on 401) |
 | `wol.jw.org` | articles, bible chapters + study pane, wol search, citations and marginal references (`/bc/`, `/pc/`, `/marginalreference/` JSON, requested without the locale segment), daily text, meetings, media gallery pages (image metadata), the publication tree (`/library/`, `/publication/`) |

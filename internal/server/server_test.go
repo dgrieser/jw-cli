@@ -141,7 +141,9 @@ func mediaMux(t *testing.T) *http.ServeMux {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, `{"categories": [
 			{"key": "VideoOnDemand", "name": "Videos", "type": "container", "subcategories": [], "media": []},
-			{"key": "Audio", "name": "Audio", "type": "container", "subcategories": [], "media": []}
+			{"key": "Audio", "name": "Audio", "type": "container", "subcategories": [], "media": []},
+			{"key": "AllVideos", "name": "All Videos", "type": "ondemand", "subcategories": [], "media": []},
+			{"key": "Satellite", "name": "Satellite", "type": "ondemand", "subcategories": [], "media": []}
 		]}`)
 	})
 	mux.HandleFunc("/apis/mediator/v1/categories/E/LatestVideos", func(w http.ResponseWriter, r *http.Request) {
@@ -439,6 +441,10 @@ func TestUIMedia(t *testing.T) {
 	if strings.Contains(body, `/media/category/LatestVideos`) || strings.Contains(body, ">category<") ||
 		strings.Contains(body, "VideoOnDemand<") {
 		t.Errorf("start page shows internal names: %.3000s", body)
+	}
+	// All Videos gathers videos of other categories only; Satellite has its own
+	if strings.Contains(body, "/media/category/AllVideos") || !strings.Contains(body, "/media/category/Satellite") {
+		t.Errorf("start page: All Videos should be left out, Satellite listed: %.3000s", body)
 	}
 	resp, body = get(t, srv, "/media/item/pub-abc_1_VIDEO?lang=en")
 	if resp.StatusCode != 200 || !strings.Contains(body, `<source src="https://cdn.example/v_r720P.mp4"`) ||

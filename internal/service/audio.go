@@ -45,7 +45,13 @@ func (s *Service) Category(ctx context.Context, lang, key string, limit, offset 
 	if base, ok := strings.CutSuffix(key, describedKey); ok && base != "" {
 		return s.describedCategory(ctx, lang, base, key)
 	}
-	cat, err := s.Mediator.Category(ctx, lang, key, limit, offset)
+	var cat model.Category
+	var err error
+	if key == FeaturedCategory {
+		cat, err = s.featured(ctx, lang, limit, offset)
+	} else {
+		cat, err = s.Mediator.Category(ctx, lang, key, limit, offset)
+	}
 	if err != nil {
 		return cat, err
 	}
@@ -285,7 +291,9 @@ func completeAudio(media []model.MediaItem, tracks map[string][]model.PubFile, c
 			}
 			if f.Track >= describedTracks && !p.described {
 				p.have[f.Track] = true
-				described = append(described, trackItem(sym, f, category+describedKey))
+				item := trackItem(sym, f, category+describedKey)
+				item.Described = true
+				described = append(described, item)
 				continue
 			}
 			p.have[f.Track] = true
@@ -360,6 +368,7 @@ func trackItem(sym string, f model.PubFile, category string) model.MediaItem {
 		DurationFormatted: minSec(f.Duration),
 		FirstPublished:    published(f.Modified),
 		PrimaryCategory:   category,
+		FileDated:         true,
 		Files: []model.MediaFile{{
 			URL: f.URL, MimeType: f.MimeType, Checksum: f.Checksum, Filesize: f.Filesize, Duration: f.Duration,
 		}},

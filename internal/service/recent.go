@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -19,33 +18,70 @@ import (
 // morning worship, the songs. What the media library published since a day
 // is found by walking its whole category tree instead.
 
-// mediaLibraries are the roots of the category tree the media are in.
+// mediaLibraries are the roots of the category tree the media are in, when
+// the top of the tree cannot be read. Read, every top category is walked:
+// some media are in no category below these two (the "Other" videos, the
+// monthly programs by year, featured lists of their own).
 var mediaLibraries = []string{"VideoOnDemand", "Audio"}
 
+// mediaRoots are the top categories the walk starts from: all of them, or
+// mediaLibraries when the top cannot be read.
+func (s *Service) mediaRoots(ctx context.Context, lang string) []string {
+	cats, err := s.Mediator.RootCategories(ctx, lang)
+	if err != nil || len(cats) == 0 {
+		return mediaLibraries
+	}
+	keys := make([]string, 0, len(cats))
+	for _, c := range cats {
+		keys = append(keys, c.Key)
+	}
+	return keys
+}
+
 // describedLibrary is the category of the videos with audio descriptions:
-// the library's videos again, described, which a list of what is new would
-// have twice.
+// the library's videos again, described. What is new lists them, marked
+// Described; jw.org's row of the latest videos leaves them out (Undescribed).
 const describedLibrary = "VODAudioDescriptions"
+
+// describedCategory reports whether a category holds recordings with audio
+// descriptions: the library of them, a category of it ("SeriesGoodNewsAD"),
+// one of described audio ("2020ConventionADAudio"), or a category of the
+// described tracks of a publication (describedKey).
+func describedCategory(key string) bool {
+	return key == describedLibrary || strings.HasSuffix(key, "AD") ||
+		strings.HasSuffix(key, "ADAudio") || strings.HasSuffix(key, describedKey)
+}
+
+// Undescribed is media without the recordings with audio descriptions, as
+// jw.org's row of the latest videos has them (it tags them
+// LatestVideosExclude).
+func Undescribed(media []model.MediaItem) []model.MediaItem {
+	return slices.DeleteFunc(slices.Clone(media), func(m model.MediaItem) bool { return m.Described })
+}
 
 // maxCategoryDepth bounds the walk down the category tree, which is a few
 // levels deep.
 const maxCategoryDepth = 4
 
 // RecentMedia lists the media of every category published since since,
-// newest first, each once. A category that cannot be read leaves its media
+// newest first, each once, those with audio descriptions marked Described. A category that cannot be read leaves its media
 // out, and the error says so; it is an error only when no category could be
 // read.
 func (s *Service) RecentMedia(ctx context.Context, lang string, since time.Time) ([]model.MediaItem, error) {
 	var (
 		mu    sync.Mutex
 		found = map[string]model.MediaItem{}
-		errs  []error
-		wg    sync.WaitGroup
-		read  bool
+		// when each publication's first medium the mediator lists came out
+		pubStart = map[string]time.Time{}
+		errs     []error
+		wg       sync.WaitGroup
+		read     bool
 	)
-	var walk func(key string, depth int)
-	walk = func(key string, depth int) {
-		cat, err := s.Mediator.Category(ctx, lang, key, 0, 0)
+	var walk func(key string, depth int, described bool)
+	walk = func(key string, depth int, described bool) {
+		described = described || describedCategory(key)
+		// with the audio tracks of publications the mediator does not list
+		cat, err := s.Category(ctx, lang, key, 0, 0)
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
@@ -58,8 +94,25 @@ func (s *Service) RecentMedia(ctx context.Context, lang string, since time.Time)
 		}
 		read = true
 		for _, c := range append([]model.Category{cat}, cat.Subcategories...) {
+			inDescribed := described || describedCategory(c.Key)
 			for _, m := range c.Media {
-				if _, ok := found[m.LANK]; ok || m.LANK == "" || !Published(m).After(since) {
+				if m.LANK == "" {
+					continue
+				}
+				m.Described = m.Described || inDescribed
+				if sym, ok := mediaPub(m.LANK); ok && !m.FileDated {
+					if at := Published(m); !at.IsZero() && (pubStart[sym].IsZero() || at.Before(pubStart[sym])) {
+						pubStart[sym] = at
+					}
+				}
+				if had, ok := found[m.LANK]; ok {
+					// the mediator's date over a file's, described wherever
+					// it was found so
+					if had.FileDated && !m.FileDated {
+						had, m = m, had
+					}
+					had.Described = had.Described || m.Described
+					found[m.LANK] = had
 					continue
 				}
 				found[m.LANK] = m
@@ -69,25 +122,65 @@ func (s *Service) RecentMedia(ctx context.Context, lang string, since time.Time)
 			return
 		}
 		for _, sub := range cat.Subcategories {
-			if sub.Type == "container" && sub.Key != describedLibrary {
-				wg.Go(func() { walk(sub.Key, depth+1) })
+			if sub.Type == "container" {
+				wg.Go(func() { walk(sub.Key, depth+1, described) })
 			}
 		}
 	}
-	for _, key := range mediaLibraries {
-		wg.Go(func() { walk(key, 0) })
+	for _, key := range s.mediaRoots(ctx, lang) {
+		wg.Go(func() { walk(key, 0, false) })
 	}
 	wg.Wait()
 	if !read && len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
+	// a track dated by its file is not out before its publication: a file is
+	// made ready before the release, and changed long after it
+	// so is described every form of a recording described in one: the audio
+	// pub-media has of a video the mediator lists among the described
+	describedStems := map[string]bool{}
+	for _, m := range found {
+		if m.Described {
+			describedStems[MediaStem(m.LANK)] = true
+		}
+	}
+	var media []model.MediaItem
+	for _, m := range found {
+		m.Described = m.Described || describedStems[MediaStem(m.LANK)]
+		if sym, ok := mediaPub(m.LANK); ok && m.FileDated {
+			if start := pubStart[sym]; Published(m).Before(start) {
+				m.FirstPublished = start.Format(time.RFC3339)
+			}
+		}
+		if Published(m).After(since) {
+			media = append(media, m)
+		}
+	}
 	// in an order of their own first, the walk's being whichever category
 	// answered first
-	media := slices.SortedFunc(maps.Values(found), func(a, b model.MediaItem) int {
+	slices.SortFunc(media, func(a, b model.MediaItem) int {
 		return cmp.Compare(a.LANK, b.LANK)
 	})
 	NewestFirst(media)
 	return media, errors.Join(errs...)
+}
+
+// mediaPub is the publication a medium's key names: "jwb-144" of
+// "pub-jwb-144_101_AUDIO".
+func mediaPub(lank string) (string, bool) {
+	rest, ok := strings.CutPrefix(lank, "pub-")
+	if !ok {
+		return "", false
+	}
+	i := strings.LastIndex(rest, "_")
+	if i <= 0 {
+		return "", false
+	}
+	sym := rest[:i]
+	if j := strings.LastIndex(sym, "_"); j > 0 {
+		sym = sym[:j]
+	}
+	return sym, true
 }
 
 // Published is when a media item was first published; the zero time when

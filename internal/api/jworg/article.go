@@ -17,9 +17,17 @@ import (
 
 type Client struct {
 	hc *httpx.Client
+	// cache keeps the site tree made of the sitemap (sitemap.go); nil makes
+	// it on every use
+	cache *httpx.Cache
 }
 
 func New(hc *httpx.Client) *Client { return &Client{hc: hc} }
+
+// NewCached is New with a cache for the site tree.
+func NewCached(hc *httpx.Client, cache *httpx.Cache) *Client {
+	return &Client{hc: hc, cache: cache}
+}
 
 // ArticleByURL fetches and parses a www.jw.org article page.
 func (c *Client) ArticleByURL(ctx context.Context, pageURL string) (model.Article, error) {

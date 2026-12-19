@@ -109,7 +109,7 @@ func categoryFetcher(ctx context.Context, a *app.App, lng model.Language, key st
 	const pageSize = categoryPageSize
 	return func(page int) (results.ResultSet, string, error) {
 		if key == "" {
-			cats, err := a.Mediator().RootCategories(ctx, lng.Symbol)
+			cats, err := a.Service().RootCategories(ctx, lng.Symbol)
 			if err != nil {
 				return results.ResultSet{}, "", err
 			}

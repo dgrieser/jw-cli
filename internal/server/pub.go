@@ -183,6 +183,8 @@ func (s *Server) uiPubPage(w http.ResponseWriter, r *http.Request, kind, path st
 		var wg sync.WaitGroup
 		wg.Go(func() { latest, _ = s.whatsNew(r.Context(), lng.Symbol) }) // logged; no row
 		page.Categories, page.Shelves = s.pubStart(r.Context(), lng, lib, page.basePage)
+		// after wol's categories, jw.org's own pages, which are in none
+		page.Categories = append(page.Categories, pubTile{Title: txt.SiteSection, Subtitle: txt.SiteSectionNote, Href: siteHref("", page.basePage)})
 		wg.Wait()
 		if sh := latestPubShelf(latest, txt.UILatestPublications, page.basePage); sh != nil {
 			page.Shelves = append([]pubShelf{*sh}, page.Shelves...)

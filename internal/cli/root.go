@@ -68,6 +68,7 @@ videos, audio, and publications (PDF, EPUB, ...).`,
 	pf.StringVar(&a.Flags.BaseCDN, "base-cdn", "", "override b.jw-cdn.org base URL")
 	pf.StringVar(&a.Flags.BaseJWOrg, "base-jworg", "", "override www.jw.org base URL")
 	pf.StringVar(&a.Flags.BaseWOL, "base-wol", "", "override wol.jw.org base URL")
+	pf.StringVar(&a.Flags.BaseApp, "base-app", "", "override app.jw-cdn.org base URL (defaults to --base-cdn when that is set)")
 	pf.StringVar(&a.Flags.CacheDir, "cache-dir", "", "override cache directory")
 	pf.DurationVar(&a.Flags.CacheTTL, "cache-ttl", httpx.DefaultFresh,
 		"use what jw.org and wol.jw.org answered as is this long, then check with a HEAD request whether it changed (0 checks every time)")
@@ -75,7 +76,7 @@ videos, audio, and publications (PDF, EPUB, ...).`,
 		"bound the cache, dropping what was used least recently beyond it, e.g. 500MB or 2GB; 0 turns the cache off ($JW_CACHE_MAX)")
 	pf.StringVar(&a.Flags.Server, "server", os.Getenv("JW_SERVER"),
 		"run the command on this jw serve (http://host:port), drawing on its cache; with the API key in $JW_SERVER_KEY ($JW_SERVER)")
-	for _, hidden := range []string{"base-cdn", "base-jworg", "base-wol", "cache-dir"} {
+	for _, hidden := range []string{"base-cdn", "base-jworg", "base-wol", "base-app", "cache-dir"} {
 		_ = pf.MarkHidden(hidden)
 	}
 
@@ -92,6 +93,7 @@ videos, audio, and publications (PDF, EPUB, ...).`,
 		newDailyTextCmd(a),
 		newMeetingsCmd(a),
 		newNewCmd(a),
+		takesListing(newSiteCmd(a)),
 		runHere(newServeCmd(a)),
 		runHere(newProxyCmd(a)),
 	)

@@ -92,9 +92,13 @@ func (s *Service) Latest(ctx context.Context, lang string, f LatestFilter) ([]mo
 }
 
 // MergeRecent is jw.org's pick of the latest media with the recent media it
-// does not have, newest first. A recording comes once: the video of a talk
-// or a song is listed again as audio, and a song in each album it is on,
-// under the same key or title; the pick's comes first, then a video.
+// does not have, newest first. A recording released at once in several forms
+// comes once: the video of a talk or a song listed again as audio, a song in
+// each album it is on, under the same key or title; the pick's comes first,
+// then a video. So does a copy with audio descriptions released with its
+// original, as the original. A form released on its own, later — the audio
+// of an older video, an older video described lately — is a release of its
+// own.
 func MergeRecent(pick, recent []model.MediaItem) []model.MediaItem {
 	var videos, others []model.MediaItem
 	for _, m := range recent {
@@ -105,17 +109,66 @@ func MergeRecent(pick, recent []model.MediaItem) []model.MediaItem {
 		}
 	}
 	var media []model.MediaItem
-	stems, titles := map[string]bool{}, map[string]bool{}
+	stems, titles := map[string][]time.Time{}, map[string][]time.Time{}
+	together := func(seen []time.Time, at time.Time) bool {
+		return slices.ContainsFunc(seen, func(o time.Time) bool { return releasedTogether(at, o) })
+	}
 	for _, m := range slices.Concat(pick, videos, others) {
-		stem, title := MediaStem(m.LANK), strings.ToLower(strings.TrimSpace(m.Title))
-		if stems[stem] || title != "" && titles[title] {
+		stem, title, at := MediaStem(m.LANK), normTitle(m.Title), Published(m)
+		if together(stems[stem], at) || title != "" && together(titles[title], at) {
 			continue
 		}
-		stems[stem], titles[title] = true, true
+		stems[stem] = append(stems[stem], at)
+		if title != "" {
+			titles[title] = append(titles[title], at)
+		}
 		media = append(media, m)
 	}
+	plain := map[string][]time.Time{}
+	for _, m := range media {
+		if !m.Described {
+			title := normTitle(m.Title)
+			plain[title] = append(plain[title], Published(m))
+		}
+	}
+	media = slices.DeleteFunc(media, func(m model.MediaItem) bool {
+		return m.Described && together(plain[describedOf(normTitle(m.Title))], Published(m))
+	})
 	NewestFirst(media)
 	return media
+}
+
+// releaseLag is how far apart two forms of a recording can come and still
+// be released together: most come the same day or a few days apart, the
+// others months later on their own.
+const releaseLag = 4 * 24 * time.Hour
+
+// releasedTogether reports whether two media published at a and b were
+// released together; a medium without a date is released with any.
+func releasedTogether(a, b time.Time) bool {
+	if a.IsZero() || b.IsZero() {
+		return true
+	}
+	return a.Sub(b).Abs() <= releaseLag
+}
+
+// normTitle is a title as titles are compared: lower case, its spaces one.
+func normTitle(title string) string {
+	return strings.ToLower(strings.Join(strings.Fields(title), " "))
+}
+
+// describedOf is the title of the original of a recording with audio
+// descriptions: its title without the note in brackets at its end ("Episode
+// 4 (With Audio Descriptions)", "Episode 4 (mit Audiodeskription)"), the
+// title itself when it ends in none.
+func describedOf(title string) string {
+	if !strings.HasSuffix(title, ")") {
+		return title
+	}
+	if i := strings.LastIndex(title, " ("); i > 0 {
+		return title[:i]
+	}
+	return title
 }
 
 // LatestItems puts jw.org's page of what is new and the latest media
