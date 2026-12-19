@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -174,5 +175,100 @@ func TestMergeRecentDescribedReleasedLater(t *testing.T) {
 	want := []string{"pub-b_501_VIDEO", "pub-a_1_VIDEO", "pub-b_1_VIDEO"}
 	if got := lanks(MergeRecent(nil, media)); !slices.Equal(got, want) {
 		t.Errorf("what is new %v, want %v", got, want)
+	}
+}
+
+// What is new finds the audio tracks pub-media has and the mediator does not
+// list yet, by the date pub-media gives them.
+func TestRecentMediaFindsPublicationTracks(t *testing.T) {
+	mux := http.NewServeMux()
+	serve := func(path, body string) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, body)
+		})
+	}
+	serve("/apis/mediator/v1/categories/E", `{"categories":[{"key":"Audio","type":"container"}]}`)
+	serve("/apis/mediator/v1/categories/E/Audio", `{"category":{"key":"Audio","type":"container","subcategories":[
+		{"key":"AudioOriginalSongs","type":"ondemand","media":[{"languageAgnosticNaturalKey":"pub-osg_1_AUDIO","type":"audio","title":"Song 1","firstPublished":"2026-12-01T00:00:00Z"}]}]}}`)
+	serve("/apis/pub-media/GETPUBMEDIALINKS", `{"pub":"osg","files":{"E":{"MP3":[
+		{"title":"Song 1","track":1,"file":{"url":"u1","modifiedDatetime":"2026-12-01 00:00:00"}},
+		{"title":"Song 2","track":2,"file":{"url":"u2","modifiedDatetime":"2026-12-10 00:00:00"}}]}}}`)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	s := New(httpx.New(httpx.WithBaseURLs(httpx.BaseURLs{CDN: srv.URL, JWOrg: srv.URL, WOL: srv.URL})), httpx.OpenCacheAt(t.TempDir()))
+	media, err := s.RecentMedia(context.Background(), "E", time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := lanks(media), []string{"pub-osg_2_AUDIO", "pub-osg_1_AUDIO"}; !slices.Equal(got, want) {
+		t.Errorf("recent %v, want %v", got, want)
+	}
+}
+
+// A recording in two forms comes once when they were released together, and
+// twice when one came later on its own.
+func TestMergeRecentRepeatReleasedLater(t *testing.T) {
+	media := []model.MediaItem{
+		{LANK: "pub-a_1_VIDEO", Type: "video", Title: "Talk", FirstPublished: "2026-01-05T00:00:00Z"},
+		{LANK: "pub-a_1_AUDIO", Type: "audio", Title: "Talk", FirstPublished: "2026-01-05T00:00:00Z"},
+		{LANK: "pub-b_1_VIDEO", Type: "video", Title: "Song", FirstPublished: "2026-01-05T00:00:00Z"},
+		{LANK: "pub-c_7_AUDIO", Type: "audio", Title: "Song", FirstPublished: "2026-06-01T00:00:00Z"},
+	}
+	want := []string{"pub-c_7_AUDIO", "pub-a_1_VIDEO", "pub-b_1_VIDEO"}
+	if got := lanks(MergeRecent(nil, media)); !slices.Equal(got, want) {
+		t.Errorf("what is new %v, want %v", got, want)
+	}
+}
+
+// A track dated by its file takes the mediator's date where the mediator
+// lists it, and is not out before its publication's first medium.
+func TestRecentMediaTrackDates(t *testing.T) {
+	mux := http.NewServeMux()
+	serve := func(path, body string) {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, body)
+		})
+	}
+	serve("/apis/mediator/v1/categories/E", `{"categories":[{"key":"Audio","type":"container"},{"key":"Old","type":"ondemand"},{"key":"VODAudioDescriptions","type":"ondemand"}]}`)
+	serve("/apis/mediator/v1/categories/E/VODAudioDescriptions", `{"category":{"key":"VODAudioDescriptions","type":"ondemand","media":[
+		{"languageAgnosticNaturalKey":"pub-jwb-1_101_VIDEO","type":"video","title":"Program (With Audio Descriptions)","firstPublished":"2026-12-07T00:00:00Z"}]}}`)
+	serve("/apis/mediator/v1/categories/E/Audio", `{"category":{"key":"Audio","type":"container","subcategories":[
+		{"key":"Programs","type":"ondemand","media":[
+			{"languageAgnosticNaturalKey":"pub-jwb-1_1_AUDIO","type":"audio","title":"Program","firstPublished":"2026-12-07T00:00:00Z"},
+			{"languageAgnosticNaturalKey":"pub-co-r20_1_AUDIO","type":"audio","title":"Session","firstPublished":"2020-08-13T00:00:00Z"}]}]}}`)
+	// listed again, by its real date, in a category that is not completed
+	serve("/apis/mediator/v1/categories/E/Old", `{"category":{"key":"Old","type":"ondemand","media":[
+		{"languageAgnosticNaturalKey":"pub-co-r20_2_AUDIO","type":"audio","title":"Session 2","firstPublished":"2020-08-13T00:00:00Z"}]}}`)
+	mux.HandleFunc("/apis/pub-media/GETPUBMEDIALINKS", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Query().Get("pub") {
+		case "jwb-1":
+			fmt.Fprint(w, `{"files":{"E":{"MP3":[{"title":"Program","track":1,"file":{"url":"u"}},
+				{"title":"Program (With Audio Descriptions)","track":101,"file":{"url":"u","modifiedDatetime":"2026-11-26 00:00:00"}}]}}}`)
+		case "co-r20":
+			fmt.Fprint(w, `{"files":{"E":{"MP3":[{"title":"Session","track":1,"file":{"url":"u"}},
+				{"title":"Session 2","track":2,"file":{"url":"u","modifiedDatetime":"2026-02-03 00:00:00"}}]}}}`)
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	s := New(httpx.New(httpx.WithBaseURLs(httpx.BaseURLs{CDN: srv.URL, JWOrg: srv.URL, WOL: srv.URL})), httpx.OpenCacheAt(t.TempDir()))
+	media, err := s.RecentMedia(context.Background(), "E", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dates := map[string]string{}
+	for _, m := range media {
+		dates[m.LANK] = m.FirstPublished[:10]
+	}
+	want := map[string]string{"pub-jwb-1_1_AUDIO": "2026-12-07", "pub-jwb-1_101_AUDIO": "2026-12-07", "pub-jwb-1_101_VIDEO": "2026-12-07"}
+	if !maps.Equal(dates, want) {
+		t.Errorf("recent %v, want %v", dates, want)
+	}
+	// released together: the described copy comes with its original
+	if got := lanks(MergeRecent(nil, media)); !slices.Equal(got, []string{"pub-jwb-1_1_AUDIO"}) {
+		t.Errorf("what is new %v, want the program once", got)
 	}
 }

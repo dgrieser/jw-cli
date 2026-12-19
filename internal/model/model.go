@@ -120,6 +120,10 @@ type MediaItem struct {
 	// was found in says so (a walk of the tree, a category of described
 	// tracks), not by the mediator.
 	Described bool `json:"described,omitempty"`
+	// FileDated marks an item pub-media made: a track the mediator does not
+	// list, whose FirstPublished is when its file last changed, not when it
+	// was released.
+	FileDated bool `json:"-"`
 }
 
 // MediaText is what a media item says in words: the document it sings or

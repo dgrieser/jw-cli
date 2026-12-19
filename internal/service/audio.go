@@ -368,6 +368,7 @@ func trackItem(sym string, f model.PubFile, category string) model.MediaItem {
 		DurationFormatted: minSec(f.Duration),
 		FirstPublished:    published(f.Modified),
 		PrimaryCategory:   category,
+		FileDated:         true,
 		Files: []model.MediaFile{{
 			URL: f.URL, MimeType: f.MimeType, Checksum: f.Checksum, Filesize: f.Filesize, Duration: f.Duration,
 		}},

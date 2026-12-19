@@ -375,10 +375,19 @@ on the web server alike. The featured videos of the set-top boxes are listed
 as Featured's own, after its videos (one of them is in no other category).
 What is new (`jw new`, `/latest`) walks every top category, so a medium only
 one of them holds ("Other", "Satellite", the monthly programs by year) is
-found too. It lists a copy with audio descriptions as a release of its own
-when it came out on its own, as when an older video is described lately; one
-released with its original (within four days of it) is left out, listed by
-its original. The latest videos on the media page leave all such copies out.
+found too, and so are the audio tracks pub-media has of a publication and
+the mediator does not list. Such a track is dated by when its file last
+changed: where the mediator lists the same key, its date counts instead, and
+a track is not out before its publication's first medium (files are made
+ready before a release).
+
+A recording released in several forms comes once: the video and the audio of
+a talk or a song, a song in each album it is on, a copy with audio
+descriptions and its original. Forms released within four days of each other
+count as released together; one that came out on its own later — the audio
+of an older video, an older video described lately — is listed as a release
+of its own. The latest videos on the media page leave all copies with audio
+descriptions out.
 
 Every video and audio row of a listing shows its LANK, which `jw media info`,
 `jw media text` and `jw download` take. `jw open <n>` prints a row's page on

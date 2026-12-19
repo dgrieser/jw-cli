@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -72,14 +71,17 @@ func (s *Service) RecentMedia(ctx context.Context, lang string, since time.Time)
 	var (
 		mu    sync.Mutex
 		found = map[string]model.MediaItem{}
-		errs  []error
-		wg    sync.WaitGroup
-		read  bool
+		// when each publication's first medium the mediator lists came out
+		pubStart = map[string]time.Time{}
+		errs     []error
+		wg       sync.WaitGroup
+		read     bool
 	)
 	var walk func(key string, depth int, described bool)
 	walk = func(key string, depth int, described bool) {
 		described = described || describedCategory(key)
-		cat, err := s.Mediator.Category(ctx, lang, key, 0, 0)
+		// with the audio tracks of publications the mediator does not list
+		cat, err := s.Category(ctx, lang, key, 0, 0)
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
@@ -94,18 +96,25 @@ func (s *Service) RecentMedia(ctx context.Context, lang string, since time.Time)
 		for _, c := range append([]model.Category{cat}, cat.Subcategories...) {
 			inDescribed := described || describedCategory(c.Key)
 			for _, m := range c.Media {
-				if m.LANK == "" || !Published(m).After(since) {
-					continue
-				}
-				if had, ok := found[m.LANK]; ok {
-					// described wherever it was found so
-					if inDescribed && !had.Described {
-						had.Described = true
-						found[m.LANK] = had
-					}
+				if m.LANK == "" {
 					continue
 				}
 				m.Described = m.Described || inDescribed
+				if sym, ok := mediaPub(m.LANK); ok && !m.FileDated {
+					if at := Published(m); !at.IsZero() && (pubStart[sym].IsZero() || at.Before(pubStart[sym])) {
+						pubStart[sym] = at
+					}
+				}
+				if had, ok := found[m.LANK]; ok {
+					// the mediator's date over a file's, described wherever
+					// it was found so
+					if had.FileDated && !m.FileDated {
+						had, m = m, had
+					}
+					had.Described = had.Described || m.Described
+					found[m.LANK] = had
+					continue
+				}
 				found[m.LANK] = m
 			}
 		}
@@ -125,13 +134,53 @@ func (s *Service) RecentMedia(ctx context.Context, lang string, since time.Time)
 	if !read && len(errs) > 0 {
 		return nil, errors.Join(errs...)
 	}
+	// a track dated by its file is not out before its publication: a file is
+	// made ready before the release, and changed long after it
+	// so is described every form of a recording described in one: the audio
+	// pub-media has of a video the mediator lists among the described
+	describedStems := map[string]bool{}
+	for _, m := range found {
+		if m.Described {
+			describedStems[MediaStem(m.LANK)] = true
+		}
+	}
+	var media []model.MediaItem
+	for _, m := range found {
+		m.Described = m.Described || describedStems[MediaStem(m.LANK)]
+		if sym, ok := mediaPub(m.LANK); ok && m.FileDated {
+			if start := pubStart[sym]; Published(m).Before(start) {
+				m.FirstPublished = start.Format(time.RFC3339)
+			}
+		}
+		if Published(m).After(since) {
+			media = append(media, m)
+		}
+	}
 	// in an order of their own first, the walk's being whichever category
 	// answered first
-	media := slices.SortedFunc(maps.Values(found), func(a, b model.MediaItem) int {
+	slices.SortFunc(media, func(a, b model.MediaItem) int {
 		return cmp.Compare(a.LANK, b.LANK)
 	})
 	NewestFirst(media)
 	return media, errors.Join(errs...)
+}
+
+// mediaPub is the publication a medium's key names: "jwb-144" of
+// "pub-jwb-144_101_AUDIO".
+func mediaPub(lank string) (string, bool) {
+	rest, ok := strings.CutPrefix(lank, "pub-")
+	if !ok {
+		return "", false
+	}
+	i := strings.LastIndex(rest, "_")
+	if i <= 0 {
+		return "", false
+	}
+	sym := rest[:i]
+	if j := strings.LastIndex(sym, "_"); j > 0 {
+		sym = sym[:j]
+	}
+	return sym, true
 }
 
 // Published is when a media item was first published; the zero time when
