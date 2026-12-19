@@ -982,6 +982,12 @@ func featuredCategory(key string) bool {
 	return strings.HasPrefix(key, "Featured") || key == mediaLatestCategory
 }
 
+// redundantRootCategories are top categories of the JW Library app that only
+// gather media found under other categories too ("All Videos": four videos
+// of Video Categories), so the start page leaves them out. A top category
+// with media of its own — "Satellite", "Other" — stays.
+var redundantRootCategories = []string{"AllVideos"}
+
 func (s *Server) uiMedia(w http.ResponseWriter, r *http.Request) {
 	lng, err := s.language(r)
 	if err != nil {
@@ -1032,7 +1038,9 @@ func (s *Server) uiMedia(w http.ResponseWriter, r *http.Request) {
 		}
 		page.Sections = append(page.Sections, mediaSection{Heading: cat.Name, Rows: [][]resultView{row}})
 	}
-	cats = slices.DeleteFunc(cats, func(c model.Category) bool { return featuredCategory(c.Key) })
+	cats = slices.DeleteFunc(cats, func(c model.Category) bool {
+		return featuredCategory(c.Key) || slices.Contains(redundantRootCategories, c.Key)
+	})
 	page.Items = s.resultViews(service.CategoriesToResults(cats), page.Lang)
 	s.render(w, http.StatusOK, "media", page)
 }
