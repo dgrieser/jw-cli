@@ -53,7 +53,7 @@ func New(hc *httpx.Client, cache *httpx.Cache) *Service {
 		PubMedia: pubmedia.New(hc),
 		Search:   search.New(hc),
 		WOL:      wol.New(hc, cache),
-		JWOrg:    jworg.New(hc),
+		JWOrg:    jworg.NewCached(hc, cache),
 		Langs:    &lang.Resolver{Source: m, Cache: cache},
 	}
 }

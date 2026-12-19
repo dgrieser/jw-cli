@@ -52,6 +52,12 @@ type Messages struct {
 	// MediaDescribed names the category of a category's tracks with audio
 	// descriptions, from the category's name.
 	MediaDescribed string
+	// SitePages counts the pages below a section of jw.org's site tree;
+	// SiteSection heads the publications' start page tile that leads into the
+	// tree, SiteSectionNote says what is there.
+	SitePages       string
+	SiteSection     string
+	SiteSectionNote string
 
 	// --- bible ------------------------------------------------------------
 	// BibleRefsIn and NoBibleRefs take the article title.

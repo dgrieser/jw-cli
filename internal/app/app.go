@@ -215,7 +215,7 @@ func (a *App) init() {
 		a.pubmedia = pubmedia.New(a.http)
 		a.search = search.New(a.http)
 		a.wol = wol.New(a.http, a.cache)
-		a.jworg = jworg.New(a.http)
+		a.jworg = jworg.NewCached(a.http, a.cache)
 		a.resolver = &lang.Resolver{Source: a.mediator, Cache: a.cache}
 		a.svc = &service.Service{
 			HTTP: a.http, Cache: a.cache,

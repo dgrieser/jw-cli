@@ -93,6 +93,7 @@ videos, audio, and publications (PDF, EPUB, ...).`,
 		newDailyTextCmd(a),
 		newMeetingsCmd(a),
 		newNewCmd(a),
+		takesListing(newSiteCmd(a)),
 		runHere(newServeCmd(a)),
 		runHere(newProxyCmd(a)),
 	)

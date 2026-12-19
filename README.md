@@ -418,6 +418,33 @@ jw download pub-jwbcov_201505_1_VIDEO -q 720p --subtitles
 jw download w --issue 202405 -F PDF
 ```
 
+### jw.org's own pages
+
+```sh
+jw site                                      # the top of jw.org, by section
+jw site news/region                          # the news, by country
+jw site https://www.jw.org/en/medical-library/
+jw site 3                                    # section 3 of the last listing
+jw show 5                                    # read page 5
+```
+
+Much of jw.org is in no publication of the Online Library and in no category
+of the media library: the news, the articles of "Bible Teachings" and "About
+Us" that no article series collects, the medical library, the pages of each
+country, the help for the site and the apps. `jw site` browses them — and the
+rest of the site with them — as jw.org's sitemap of the language lists them
+(`/{locale}/sitemap.xml`): a page whose address others are below is a
+section. Sections come first, each with the number of pages below it, then
+the pages, newest first where they changed on different days. The sitemap
+names a page by its address alone, so a page is titled after it ("Major
+Earthquake Strikes Albania") until `jw show` reads it.
+
+Together the three trees reach the content of both sites: the publication
+tree of the web server (`/pub`, wol's library: every publication of the JW
+Library catalog), the media tree (`jw media browse`: every medium of the
+JW Library media catalog), and the site tree (`jw site`: every page of
+jw.org's sitemap). The Bible is read from wol's bibles (`jw bible`).
+
 ### Other
 
 ```sh
@@ -1141,6 +1168,16 @@ no counterpart in the language asked for leads back to the start page. A publica
 publication up by symbol, document id, issue, book or track
 stays with `jw pub` and `GET /api/v1/pub`.
 
+After wol's categories the start page leads to **jw.org** (`/pub/site`): the
+site's own pages as its sitemap lays them out — the news by country, the
+medical library, the pages of each country, the help — which are in no
+publication of the library and no category of the media. A section lists its
+sections, each with the number of pages below it, then its pages, newest first
+where they changed on different days; a page opens in the reader. These
+addresses are jw.org's own, in the words of the language
+(`/pub/site/news/region/albania`); one the language's site does not have leads
+back to the top of the tree. See `jw site`.
+
 The **What's new** page (`/latest`) puts together what the site published
 lately, by day and newest first: jw.org's page of what is new ("Neu auf
 jw.org": articles, publications, news) and the media library's latest media,
@@ -1254,6 +1291,7 @@ Every endpoint below needs an [API key](#api-keys) (`Authorization: Bearer
 | `GET /api/v1/pub` | `pub` or `docid`*, `issue`, `booknum`, `track`, `fileformat`, `allLangs=true` | `jw pub` |
 | `GET /api/v1/pub/library[/{path}]` | — | — (wol `/library/`: the categories, or the category, year or issue at the English `path`) |
 | `GET /api/v1/pub/publication/{path}` | — | — (wol `/publication/`: a publication's table of contents; `404` for one wol does not have) |
+| `GET /api/v1/pub/site[/{path}]` | — | `jw site` (jw.org's sitemap as a tree: a page with its sections and pages; `404` for a path the site has not) |
 | `GET /api/v1/glossary` | — | — (the words the glossaries of the language explain: `books` (the study bible's glossary, Insight, the Research Guide, as the library titles them), `terms` (`t` the word, `b` its book, `d` the document explaining it, `n` the entry's title when it is more than the word), `docURL` (a document's address without its docid), how words are matched (`caseSensitive`, `suffixes`), and `common`, the docids of the entries left out as words of every day. Read off the tables of contents once a week, like `/bible/reading`; `partial` when some of them could not be read. A language not in `--glossary-langs` has no terms) |
 | `GET /api/v1/dailytext` | `date`, `format`, `unfold`, `force=1`, `urls=0` | `jw dailytext` |
 | `GET /api/v1/meetings[/{midweek\|weekend}]` | `date`, `format`, `unfold`, `force=1`, `urls=0` | `jw meetings ...` (also `mid`/`mw`, `we`/`wt`) |
@@ -1475,6 +1513,7 @@ differently. A test that counts upstream requests runs its command once, with
 | Backend | Used for |
 |---|---|
 | `b.jw-cdn.org/apis/mediator/v1` | media categories, items, language list |
+| `www.jw.org/{locale}/sitemap.xml` | the site tree of `jw site` and `/pub/site` |
 | `app.jw-cdn.org/catalogs/media` | the JW Library media catalog: the categories the mediator lists nowhere |
 | `b.jw-cdn.org/apis/pub-media/GETPUBMEDIALINKS` | publication download links |
 | `b.jw-cdn.org/apis/search` + `/tokens/jworg.jwt` | unified search (anonymous JWT, auto-refreshed on 401) |
