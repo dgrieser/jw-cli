@@ -52,6 +52,9 @@ type Messages struct {
 	// MediaDescribed names the category of a category's tracks with audio
 	// descriptions, from the category's name.
 	MediaDescribed string
+	// MediaLatest names the media catalog's latest videos and audio
+	// (LatestAudioVideo), which the catalog names in English everywhere.
+	MediaLatest string
 	// SitePages counts the pages below a section of jw.org's site tree;
 	// SiteSection heads the publications' start page tile that leads into the
 	// tree, SiteSectionNote says what is there.

@@ -56,6 +56,7 @@ func (s *Service) Category(ctx context.Context, lang, key string, limit, offset 
 		return cat, err
 	}
 	numberedOrder(cat.Subcategories)
+	s.nameLatest(ctx, lang, &cat)
 	type list struct {
 		media  *[]model.MediaItem
 		key    string

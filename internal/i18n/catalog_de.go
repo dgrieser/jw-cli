@@ -22,6 +22,7 @@ var de = Messages{
 	MediaOn:             "Medien zu %s",
 	MediaCategories:     "Medienkategorien",
 	MediaDescribed:      "%s (mit Audiodeskription)",
+	MediaLatest:         "Neueste Medien",
 	SitePages:           "%d Seiten",
 	SiteSection:         "jw.org",
 	SiteSectionNote:     "Nachrichten, Artikel, Hilfe und die anderen Seiten der Website, die in keiner Publikation stehen",
