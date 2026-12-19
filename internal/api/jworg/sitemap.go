@@ -230,9 +230,10 @@ func (c *Client) siteLink(locale, path string, n siteNode) SiteLink {
 }
 
 // SiteTitle is a page's title as its address spells it: the last part of the
-// path, its hyphens spaces, its first letter capital ("major earthquake
-// strikes albania" from "Major-Earthquake-Strikes-Albania"). The home page is
-// jw.org.
+// path, its hyphens spaces, "jw" JW. An address without capitals gets one
+// on each word ("Nutzungsbedingungen JW Library" from
+// "nutzungsbedingungen-jw-library"); one with keeps its own, but for the
+// first letter. The home page is jw.org.
 func SiteTitle(path string) string {
 	if path == "" {
 		return "jw.org"
@@ -249,9 +250,15 @@ func SiteTitle(path string) string {
 		return r
 	}, last)
 	words := strings.FieldsFunc(last, func(r rune) bool { return r == '-' || r == '_' })
-	title := strings.Join(words, " ")
-	if r, size := utf8.DecodeRuneInString(title); size > 0 && unicode.IsLower(r) {
-		title = string(unicode.ToUpper(r)) + title[size:]
+	// an address written in capitals keeps them ("Preaching-the-Good-News");
+	// one without any gets one on each word
+	cased := strings.IndexFunc(last, unicode.IsUpper) >= 0
+	for i, w := range words {
+		if strings.EqualFold(w, "jw") {
+			words[i] = "JW"
+		} else if r, size := utf8.DecodeRuneInString(w); unicode.IsLower(r) && (i == 0 || !cased) {
+			words[i] = string(unicode.ToUpper(r)) + w[size:]
+		}
 	}
-	return title
+	return strings.Join(words, " ")
 }

@@ -39,7 +39,7 @@ func TestUIPubSite(t *testing.T) {
 	}
 	for _, want := range []string{
 		`href="/pub/site/news?lang=en">News <span class="sub">4 pages</span>`,
-		`href="/pub/site/medical-library?lang=en">Medical library`,
+		`href="/pub/site/medical-library?lang=en">Medical Library`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("top of the site lacks %s:\n%s", want, body)

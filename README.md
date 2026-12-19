@@ -463,7 +463,9 @@ rest of the site with them — as jw.org's sitemap of the language lists them
 section. Sections come first, each with the number of pages below it, then
 the pages, newest first where they changed on different days. The sitemap
 names a page by its address alone, so a page is titled after it ("Major
-Earthquake Strikes Albania") until `jw show` reads it.
+Earthquake Strikes Albania") until `jw show` reads it: an address without
+capitals gets one on each word ("Medizinische Datenbank"), and "jw" is
+written JW.
 
 Together the three trees reach the content of both sites: the publication
 tree of the web server (`/pub`, wol's library: every publication of the JW

@@ -31,7 +31,7 @@ func TestSiteCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Medical library — medical-library", "3 pages", "News — news", "Online help"} {
+	for _, want := range []string{"Medical Library — medical-library", "3 pages", "News — news", "Online Help"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("top of the site lacks %q:\n%s", want, out)
 		}
