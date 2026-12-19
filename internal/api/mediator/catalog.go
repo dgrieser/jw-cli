@@ -102,7 +102,7 @@ func parseCatalog(body []byte) (catalogIndex, error) {
 	var r = bytes.NewReader(body)
 	var lines *bufio.Scanner
 	if zr, err := gzip.NewReader(r); err == nil {
-		defer zr.Close()
+		defer func() { _ = zr.Close() }()
 		lines = bufio.NewScanner(zr)
 	} else {
 		lines = bufio.NewScanner(bytes.NewReader(body))
