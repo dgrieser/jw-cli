@@ -57,7 +57,7 @@ const (
 // sent along. The language is sent by remoteCall itself.
 var clientFlags = map[string]bool{
 	"file": true, "no-color": true, "verbose": true, "server": true,
-	"base-cdn": true, "base-jworg": true, "base-wol": true,
+	"base-cdn": true, "base-jworg": true, "base-wol": true, "base-app": true,
 	"cache-dir": true, "cache-ttl": true, "cache-max": true,
 	"interactive": true, "lang": true, "help": true,
 }

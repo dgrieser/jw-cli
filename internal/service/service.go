@@ -45,7 +45,7 @@ type Service struct {
 
 // New builds a Service and all its clients around one HTTP client and cache.
 func New(hc *httpx.Client, cache *httpx.Cache) *Service {
-	m := mediator.New(hc)
+	m := mediator.NewCached(hc, cache)
 	return &Service{
 		HTTP:     hc,
 		Cache:    cache,

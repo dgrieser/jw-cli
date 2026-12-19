@@ -353,6 +353,22 @@ jw media text pub-mwbv_202705_1_VIDEO        # a video's transcript
 jw media text pub-sjjc_1_AUDIO --timestamps  # each line's time in the recording
 ```
 
+The tree is the whole media library, not only what jw.org's video page
+lists. The mediator is asked as the JW Library app asks it, which lists more
+at the top (the monthly programs by year, the Governing Body updates, the
+dramas and dramatic Bible readings, the convention releases, the teaching
+toolbox). And some categories it lists under no parent at all — the
+conventions of past years and their audio, the dramatic Bible readings, the
+audio dramas, the soundtracks, the audio of the monthly programs, the
+whiteboard animations — though it answers for them by key. The JW Library
+media catalog (`app.jw-cdn.org/catalogs/media/{lang}.json.gz`) names every
+category with its parent, so a category's subcategories are the ones the
+mediator lists followed by the ones only the catalog names under it; a
+category the mediator does not have at all (`LatestAudioVideo`) is made of the
+catalog's list of its media. Walking the tree from the top reaches every
+medium of the catalog (5,262 in English when this was written, 4,779 before).
+A catalog that cannot be read leaves the tree as the mediator lists it.
+
 Every video and audio row of a listing shows its LANK, which `jw media info`,
 `jw media text` and `jw download` take. `jw open <n>` prints a row's page on
 jw.org — a category's too. `jw show <n>` prints an item's details like `jw media
@@ -1459,6 +1475,7 @@ differently. A test that counts upstream requests runs its command once, with
 | Backend | Used for |
 |---|---|
 | `b.jw-cdn.org/apis/mediator/v1` | media categories, items, language list |
+| `app.jw-cdn.org/catalogs/media` | the JW Library media catalog: the categories the mediator lists nowhere |
 | `b.jw-cdn.org/apis/pub-media/GETPUBMEDIALINKS` | publication download links |
 | `b.jw-cdn.org/apis/search` + `/tokens/jworg.jwt` | unified search (anonymous JWT, auto-refreshed on 401) |
 | `wol.jw.org` | articles, bible chapters + study pane, wol search, citations and marginal references (`/bc/`, `/pc/`, `/marginalreference/` JSON, requested without the locale segment), daily text, meetings, media gallery pages (image metadata), the publication tree (`/library/`, `/publication/`) |

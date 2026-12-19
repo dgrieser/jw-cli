@@ -29,6 +29,9 @@ type BaseURLs struct {
 	CDN   string // b.jw-cdn.org (mediator, pub-media, search, tokens)
 	JWOrg string // www.jw.org (bible JSON, articles)
 	WOL   string // wol.jw.org
+	// App is app.jw-cdn.org, the JW Library app's catalogs (the media
+	// catalog completes the mediator's category tree). Empty reads none.
+	App string
 }
 
 func DefaultBaseURLs() BaseURLs {
@@ -36,6 +39,7 @@ func DefaultBaseURLs() BaseURLs {
 		CDN:   "https://b.jw-cdn.org",
 		JWOrg: "https://www.jw.org",
 		WOL:   "https://wol.jw.org",
+		App:   "https://app.jw-cdn.org",
 	}
 }
 

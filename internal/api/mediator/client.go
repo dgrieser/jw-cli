@@ -21,9 +21,24 @@ import (
 
 type Client struct {
 	hc *httpx.Client
+	// cache keeps what is derived from the media catalog (catalog.go); nil
+	// derives it on every use
+	cache *httpx.Cache
 }
 
 func New(hc *httpx.Client) *Client { return &Client{hc: hc} }
+
+// NewCached is New with a cache for what is derived from the media catalog.
+func NewCached(hc *httpx.Client, cache *httpx.Cache) *Client {
+	return &Client{hc: hc, cache: cache}
+}
+
+// clientType is the client the mediator is asked as: the JW Library app,
+// which is shown more of the tree than the web site ("www") — the categories
+// of the monthly programs by year, the Governing Body updates, the dramas and
+// dramatic Bible readings, the convention releases, the teaching toolbox —
+// and every category the web site is shown.
+const clientType = "jwl"
 
 func (c *Client) base() string { return c.hc.Base.CDN + "/apis/mediator/v1" }
 
@@ -201,9 +216,11 @@ func (w wireCategory) toModel() model.Category {
 	return c
 }
 
-// RootCategories lists the top-level category tree for a language symbol.
+// RootCategories lists the top-level category tree for a language symbol:
+// the categories the mediator lists, followed by those only the media
+// catalog names at the top (catalog.go).
 func (c *Client) RootCategories(ctx context.Context, lang string) ([]model.Category, error) {
-	u := fmt.Sprintf("%s/categories/%s?detailed=1&clientType=www", c.base(), url.PathEscape(lang))
+	u := fmt.Sprintf("%s/categories/%s?detailed=1&clientType=%s", c.base(), url.PathEscape(lang), clientType)
 	var resp struct {
 		Categories []wireCategory `json:"categories"`
 	}
@@ -214,12 +231,36 @@ func (c *Client) RootCategories(ctx context.Context, lang string) ([]model.Categ
 	for _, w := range resp.Categories {
 		cats = append(cats, w.toModel())
 	}
-	return cats, nil
+	return c.withUnlisted(ctx, lang, "", cats), nil
 }
 
-// Category fetches one category (with subcategories and media) by key.
+// Category fetches one category (with subcategories and media) by key. Its
+// subcategories are the ones the mediator lists followed by those only the
+// media catalog names under it; a category the mediator does not have at all
+// is made of what the catalog says of it (catalog.go).
 func (c *Client) Category(ctx context.Context, lang, key string, limit, offset int) (model.Category, error) {
-	u := fmt.Sprintf("%s/categories/%s/%s?detailed=1&clientType=www", c.base(), url.PathEscape(lang), url.PathEscape(key))
+	cat, err := c.category(ctx, lang, key, limit, offset)
+	if err != nil {
+		return cat, err
+	}
+	cat.Subcategories = c.withUnlisted(ctx, lang, key, cat.Subcategories)
+	return cat, nil
+}
+
+// category is Category with the subcategories the mediator lists alone.
+func (c *Client) category(ctx context.Context, lang, key string, limit, offset int) (model.Category, error) {
+	cat, err := c.listed(ctx, lang, key, limit, offset)
+	if isNotFound(err) {
+		if made, cerr := c.fromCatalog(ctx, lang, key, limit, offset); cerr == nil {
+			return made, nil
+		}
+	}
+	return cat, err
+}
+
+// listed is one category as the mediator answers for it.
+func (c *Client) listed(ctx context.Context, lang, key string, limit, offset int) (model.Category, error) {
+	u := fmt.Sprintf("%s/categories/%s/%s?detailed=1&clientType=%s", c.base(), url.PathEscape(lang), url.PathEscape(key), clientType)
 	if limit > 0 {
 		u += "&limit=" + strconv.Itoa(limit)
 	}
@@ -233,7 +274,7 @@ func (c *Client) Category(ctx context.Context, lang, key string, limit, offset i
 		} `json:"pagination"`
 	}
 	if err := c.hc.GetJSON(ctx, u, nil, &resp); err != nil {
-		return model.Category{}, err
+		return model.Category{}, categoryError(key, err)
 	}
 	cat := resp.Category.toModel()
 	if resp.Pagination != nil {
@@ -245,18 +286,36 @@ func (c *Client) Category(ctx context.Context, lang, key string, limit, offset i
 	return cat, nil
 }
 
+// categoryError is the error of reading a category: the mediator answering
+// 404 (with a JSON list, which does not decode as a category) is the
+// category not being there.
+func categoryError(key string, err error) error {
+	var se *httpx.StatusError
+	if errors.As(err, &se) && se.StatusCode == http.StatusNotFound {
+		return notFound(fmt.Sprintf("category %q not found", key))
+	}
+	return err
+}
+
 // CategoryInfo fetches a category's name and parent without its contents —
-// what walking up the tree needs, at a fraction of a detailed fetch.
+// what walking up the tree needs, at a fraction of a detailed fetch. A
+// category only the media catalog has is named as the catalog names it.
 func (c *Client) CategoryInfo(ctx context.Context, lang, key string) (model.Category, error) {
-	u := fmt.Sprintf("%s/categories/%s/%s?clientType=www&limit=1", c.base(), url.PathEscape(lang), url.PathEscape(key))
+	u := fmt.Sprintf("%s/categories/%s/%s?clientType=%s&limit=1", c.base(), url.PathEscape(lang), url.PathEscape(key), clientType)
 	var resp struct {
 		Category wireCategory `json:"category"`
 	}
-	if err := c.hc.GetJSON(ctx, u, nil, &resp); err != nil {
-		return model.Category{}, err
+	err := c.hc.GetJSON(ctx, u, nil, &resp)
+	if err == nil && resp.Category.Key == "" {
+		err = notFound(fmt.Sprintf("category %q not found", key))
 	}
-	if resp.Category.Key == "" {
-		return model.Category{}, notFound(fmt.Sprintf("category %q not found", key))
+	if err = categoryError(key, err); err != nil {
+		if isNotFound(err) {
+			if made, ok := c.catalogInfo(ctx, lang, key); ok {
+				return made, nil
+			}
+		}
+		return model.Category{}, err
 	}
 	cat := resp.Category.toModel()
 	cat.Subcategories, cat.Media = nil, nil
@@ -265,7 +324,7 @@ func (c *Client) CategoryInfo(ctx context.Context, lang, key string) (model.Cate
 
 // MediaItem fetches one media item by its language-agnostic natural key.
 func (c *Client) MediaItem(ctx context.Context, lang, lank string) (model.MediaItem, error) {
-	u := fmt.Sprintf("%s/media-items/%s/%s?clientType=www", c.base(), url.PathEscape(lang), url.PathEscape(lank))
+	u := fmt.Sprintf("%s/media-items/%s/%s?clientType=%s", c.base(), url.PathEscape(lang), url.PathEscape(lank), clientType)
 	var resp struct {
 		Media []wireMediaItem `json:"media"`
 	}
