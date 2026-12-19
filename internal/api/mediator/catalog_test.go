@@ -15,14 +15,15 @@ import (
 )
 
 // testCatalog is a media catalog as app.jw-cdn.org serves it, cut down: one
-// record a line, gzipped. Audio has a category the mediator lists
+// record a line, gzipped, naming media by their keys in its language. Audio has a category the mediator lists
 // (KingdomMelodies) and one it lists nowhere (DramaticBibleReadings); the top
 // has one the mediator does not have at all (LatestAudioVideo).
 const testCatalog = `{"type":"catalogSchemaVersion","o":1}
 {"type":"language","o":{"code":"E","locale":"en"}}
-{"type":"category","o":{"key":"Audio","type":"container","name":"Audio","images":{},"subcategories":[{"key":"KingdomMelodies","type":"ondemand","name":"Kingdom Melodies","images":{},"media":["pub-iam-1_1_AUDIO"]},{"key":"DramaticBibleReadings","type":"ondemand","name":"Dramatic Bible Readings","images":{},"media":["pub-dwj_1_AUDIO"]}]}}
-{"type":"category","o":{"key":"LatestAudioVideo","type":"ondemand","name":"Latest","images":{},"media":["pub-dwj_1_AUDIO","pub-gone_1_AUDIO"]}}
-{"type":"media-item","o":{"languageAgnosticNaturalKey":"pub-dwj_1_AUDIO","title":"David Waited on Jehovah"}}
+{"type":"category","o":{"key":"Audio","type":"container","name":"Audio","images":{},"subcategories":[{"key":"KingdomMelodies","type":"ondemand","name":"Kingdom Melodies","images":{},"media":["pub-iam-1_E_1_AUDIO"]},{"key":"DramaticBibleReadings","type":"ondemand","name":"Dramatic Bible Readings","images":{},"media":["pub-dwj_E_1_AUDIO"]}]}}
+{"type":"category","o":{"key":"LatestAudioVideo","type":"ondemand","name":"Latest","images":{},"media":["pub-dwj_E_1_AUDIO","pub-gone_E_1_AUDIO"]}}
+{"type":"media-item","o":{"languageAgnosticNaturalKey":"pub-dwj_1_AUDIO","naturalKey":"pub-dwj_E_1_AUDIO","title":"David Waited on Jehovah"}}
+{"type":"media-item","o":{"languageAgnosticNaturalKey":"pub-iam-1_1_AUDIO","naturalKey":"pub-iam-1_E_1_AUDIO","title":"Melody"}}
 `
 
 func gzipped(t *testing.T, s string) []byte {

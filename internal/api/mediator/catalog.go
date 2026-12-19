@@ -75,7 +75,7 @@ func (c *Client) catalog(ctx context.Context, lang string) (catalogIndex, error)
 	if u == "" {
 		return catalogIndex{}, errors.New("mediator: no media catalog")
 	}
-	return httpx.Memo(ctx, c.cache, "mediacatalog1-"+u, func(ctx context.Context) (catalogIndex, error) {
+	return httpx.Memo(ctx, c.cache, "mediacatalog2-"+u, func(ctx context.Context) (catalogIndex, error) {
 		body, err := c.hc.GetText(ctx, u, nil)
 		if err != nil {
 			return catalogIndex{}, err
@@ -85,7 +85,8 @@ func (c *Client) catalog(ctx context.Context, lang string) (catalogIndex, error)
 }
 
 // wireCatalogCategory is a category as the catalog writes it: with its
-// subcategories nested, and its media as LANKs.
+// subcategories nested, and its media by their keys in the catalog's
+// language.
 type wireCatalogCategory struct {
 	Key           string                       `json:"key"`
 	Name          string                       `json:"name"`
@@ -130,8 +131,24 @@ func parseCatalog(body []byte) (catalogIndex, error) {
 			add(s, w.Key)
 		}
 	}
+	// the catalog names a category's media by their keys in its language
+	// ("pub-jwb-144_E_1_VIDEO"); a media item says which LANK that is
+	lanks := map[string]string{}
 	for lines.Scan() {
 		line := lines.Bytes()
+		if bytes.Contains(line, []byte(`"media-item"`)) {
+			var rec struct {
+				Type string `json:"type"`
+				O    struct {
+					LANK       string `json:"languageAgnosticNaturalKey"`
+					NaturalKey string `json:"naturalKey"`
+				} `json:"o"`
+			}
+			if json.Unmarshal(line, &rec) == nil && rec.Type == "media-item" && rec.O.NaturalKey != "" && rec.O.LANK != "" {
+				lanks[rec.O.NaturalKey] = rec.O.LANK
+			}
+			continue
+		}
 		if !bytes.Contains(line, []byte(`"category"`)) {
 			continue
 		}
@@ -146,6 +163,14 @@ func parseCatalog(body []byte) (catalogIndex, error) {
 	}
 	if err := lines.Err(); err != nil {
 		return catalogIndex{}, fmt.Errorf("media catalog: %w", err)
+	}
+	for key, c := range idx.Categories {
+		for i, m := range c.Media {
+			if lank, ok := lanks[m]; ok {
+				c.Media[i] = lank
+			}
+		}
+		idx.Categories[key] = c
 	}
 	if len(idx.Categories) == 0 {
 		return catalogIndex{}, errors.New("media catalog: no categories")

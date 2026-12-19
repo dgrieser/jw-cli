@@ -52,7 +52,7 @@ func TestSiteTop(t *testing.T) {
 	if got, want := paths(top.Sections), []string{"medical-library", "news", "online-help"}; !slices.Equal(got, want) {
 		t.Fatalf("sections %v, want %v", got, want)
 	}
-	if ml := top.Sections[0]; ml.Pages != 3 || ml.Title != "Medical library" || ml.URL != c.hc.Base.JWOrg+"/en/medical-library/" {
+	if ml := top.Sections[0]; ml.Pages != 3 || ml.Title != "Medical Library" || ml.URL != c.hc.Base.JWOrg+"/en/medical-library/" {
 		t.Errorf("medical library = %+v", ml)
 	}
 	// a page the sitemap does not list, but others are below, is a section
@@ -98,9 +98,12 @@ func TestSiteTitle(t *testing.T) {
 	for path, want := range map[string]string{
 		"":                                     "jw.org",
 		"news/region":                          "Region",
-		"x/bible-teachings":                    "Bible teachings",
+		"x/bible-teachings":                    "Bible Teachings",
+		"x/nutzungsbedingungen-jw-library":     "Nutzungsbedingungen JW Library",
+		"x/jw-broadcasting":                    "JW Broadcasting",
 		"x/Major-Earthquake":                   "Major Earthquake",
-		"x/%C3%BCber-uns":                      "Über uns",
+		"x/Preaching-the-Good-News":            "Preaching the Good News",
+		"x/%C3%BCber-uns":                      "Über Uns",
 		"x/Truth%E2%80%8C-%E2%80%8DA-Handbook": "Truth A Handbook",
 	} {
 		if got := SiteTitle(path); got != want {
