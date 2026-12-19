@@ -115,6 +115,11 @@ type MediaItem struct {
 	Files              []MediaFile                  `json:"files,omitempty"`
 	Images             map[string]map[string]string `json:"images,omitempty"` // type -> size -> url
 	AvailableLanguages []string                     `json:"availableLanguages,omitempty"`
+	// Described marks a recording with audio descriptions: a copy of another
+	// that a blind or low-vision viewer follows. Set where the category it
+	// was found in says so (a walk of the tree, a category of described
+	// tracks), not by the mediator.
+	Described bool `json:"described,omitempty"`
 }
 
 // MediaText is what a media item says in words: the document it sings or

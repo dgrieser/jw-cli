@@ -375,7 +375,10 @@ on the web server alike. The featured videos of the set-top boxes are listed
 as Featured's own, after its videos (one of them is in no other category).
 What is new (`jw new`, `/latest`) walks every top category, so a medium only
 one of them holds ("Other", "Satellite", the monthly programs by year) is
-found too.
+found too. It lists a copy with audio descriptions as a release of its own
+when it came out on its own, as when an older video is described lately; one
+released with its original (within four days of it) is left out, listed by
+its original. The latest videos on the media page leave all such copies out.
 
 Every video and audio row of a listing shows its LANK, which `jw media info`,
 `jw media text` and `jw download` take. `jw open <n>` prints a row's page on

@@ -1022,7 +1022,8 @@ func (s *Server) uiMedia(w http.ResponseWriter, r *http.Request) {
 		}
 		media := cat.Media
 		if cat.Key == mediaLatestCategory {
-			media = service.MergeRecent(media, recent)
+			// as jw.org's row: without the copies with audio descriptions
+			media = service.MergeRecent(media, service.Undescribed(recent))
 		}
 		row := s.resultViews(service.MediaToResults(media), page.Lang)
 		// a row named like the section before it carries that section on

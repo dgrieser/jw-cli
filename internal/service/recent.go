@@ -34,24 +34,38 @@ func (s *Service) mediaRoots(ctx context.Context, lang string) []string {
 	}
 	keys := make([]string, 0, len(cats))
 	for _, c := range cats {
-		if c.Key != describedLibrary {
-			keys = append(keys, c.Key)
-		}
+		keys = append(keys, c.Key)
 	}
 	return keys
 }
 
 // describedLibrary is the category of the videos with audio descriptions:
-// the library's videos again, described, which a list of what is new would
-// have twice.
+// the library's videos again, described. What is new lists them, marked
+// Described; jw.org's row of the latest videos leaves them out (Undescribed).
 const describedLibrary = "VODAudioDescriptions"
+
+// describedCategory reports whether a category holds recordings with audio
+// descriptions: the library of them, a category of it ("SeriesGoodNewsAD"),
+// one of described audio ("2020ConventionADAudio"), or a category of the
+// described tracks of a publication (describedKey).
+func describedCategory(key string) bool {
+	return key == describedLibrary || strings.HasSuffix(key, "AD") ||
+		strings.HasSuffix(key, "ADAudio") || strings.HasSuffix(key, describedKey)
+}
+
+// Undescribed is media without the recordings with audio descriptions, as
+// jw.org's row of the latest videos has them (it tags them
+// LatestVideosExclude).
+func Undescribed(media []model.MediaItem) []model.MediaItem {
+	return slices.DeleteFunc(slices.Clone(media), func(m model.MediaItem) bool { return m.Described })
+}
 
 // maxCategoryDepth bounds the walk down the category tree, which is a few
 // levels deep.
 const maxCategoryDepth = 4
 
 // RecentMedia lists the media of every category published since since,
-// newest first, each once. A category that cannot be read leaves its media
+// newest first, each once, those with audio descriptions marked Described. A category that cannot be read leaves its media
 // out, and the error says so; it is an error only when no category could be
 // read.
 func (s *Service) RecentMedia(ctx context.Context, lang string, since time.Time) ([]model.MediaItem, error) {
@@ -62,8 +76,9 @@ func (s *Service) RecentMedia(ctx context.Context, lang string, since time.Time)
 		wg    sync.WaitGroup
 		read  bool
 	)
-	var walk func(key string, depth int)
-	walk = func(key string, depth int) {
+	var walk func(key string, depth int, described bool)
+	walk = func(key string, depth int, described bool) {
+		described = described || describedCategory(key)
 		cat, err := s.Mediator.Category(ctx, lang, key, 0, 0)
 		mu.Lock()
 		defer mu.Unlock()
@@ -77,10 +92,20 @@ func (s *Service) RecentMedia(ctx context.Context, lang string, since time.Time)
 		}
 		read = true
 		for _, c := range append([]model.Category{cat}, cat.Subcategories...) {
+			inDescribed := described || describedCategory(c.Key)
 			for _, m := range c.Media {
-				if _, ok := found[m.LANK]; ok || m.LANK == "" || !Published(m).After(since) {
+				if m.LANK == "" || !Published(m).After(since) {
 					continue
 				}
+				if had, ok := found[m.LANK]; ok {
+					// described wherever it was found so
+					if inDescribed && !had.Described {
+						had.Described = true
+						found[m.LANK] = had
+					}
+					continue
+				}
+				m.Described = m.Described || inDescribed
 				found[m.LANK] = m
 			}
 		}
@@ -88,13 +113,13 @@ func (s *Service) RecentMedia(ctx context.Context, lang string, since time.Time)
 			return
 		}
 		for _, sub := range cat.Subcategories {
-			if sub.Type == "container" && sub.Key != describedLibrary {
-				wg.Go(func() { walk(sub.Key, depth+1) })
+			if sub.Type == "container" {
+				wg.Go(func() { walk(sub.Key, depth+1, described) })
 			}
 		}
 	}
 	for _, key := range s.mediaRoots(ctx, lang) {
-		wg.Go(func() { walk(key, 0) })
+		wg.Go(func() { walk(key, 0, false) })
 	}
 	wg.Wait()
 	if !read && len(errs) > 0 {

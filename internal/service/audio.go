@@ -291,7 +291,9 @@ func completeAudio(media []model.MediaItem, tracks map[string][]model.PubFile, c
 			}
 			if f.Track >= describedTracks && !p.described {
 				p.have[f.Track] = true
-				described = append(described, trackItem(sym, f, category+describedKey))
+				item := trackItem(sym, f, category+describedKey)
+				item.Described = true
+				described = append(described, item)
 				continue
 			}
 			p.have[f.Track] = true
