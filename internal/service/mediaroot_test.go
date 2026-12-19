@@ -272,3 +272,32 @@ func TestRecentMediaTrackDates(t *testing.T) {
 		t.Errorf("what is new %v, want the program once", got)
 	}
 }
+
+func TestNumberedOrder(t *testing.T) {
+	names := func(subs []model.Category) []string {
+		var out []string
+		for _, c := range subs {
+			out = append(out, c.Name)
+		}
+		return out
+	}
+	cats := func(names ...string) []model.Category {
+		var out []model.Category
+		for _, n := range names {
+			out = append(out, model.Category{Key: n, Name: n})
+		}
+		return out
+	}
+	for _, c := range []struct{ in, want []string }{
+		{[]string{"Day 2", "Day 1", "Day 3"}, []string{"Day 1", "Day 2", "Day 3"}},
+		{[]string{"Programs 2026", "Programs 2025", "Programs 2024"}, []string{"Programs 2026", "Programs 2025", "Programs 2024"}},
+		{[]string{"Day 2", "Night 1", "Day 3"}, []string{"Day 2", "Night 1", "Day 3"}},
+		{[]string{"Songs", "Day 1", "Day 3"}, []string{"Songs", "Day 1", "Day 3"}},
+	} {
+		subs := cats(c.in...)
+		numberedOrder(subs)
+		if got := names(subs); !slices.Equal(got, c.want) {
+			t.Errorf("numberedOrder(%v) = %v, want %v", c.in, got, c.want)
+		}
+	}
+}

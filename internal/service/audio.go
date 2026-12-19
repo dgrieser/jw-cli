@@ -55,6 +55,7 @@ func (s *Service) Category(ctx context.Context, lang, key string, limit, offset 
 	if err != nil {
 		return cat, err
 	}
+	numberedOrder(cat.Subcategories)
 	type list struct {
 		media  *[]model.MediaItem
 		key    string
