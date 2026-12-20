@@ -366,7 +366,9 @@ category with its parent, so a category's subcategories are the ones the
 mediator lists followed by the ones only the catalog names under it; a
 category the mediator does not have at all (`LatestAudioVideo`) is made of the
 catalog's list of its media (the catalog names them by their keys in its
-language, `pub-jwb-144_E_1_VIDEO`, which its media items turn into LANKs). Walking the tree from the top reaches every
+language, `pub-jwb-144_E_1_VIDEO`, which its media items turn into LANKs). It
+names that category "Latest" in every language; jw-cli names it in the
+languages it speaks ("Neueste Medien"). Walking the tree from the top reaches every
 medium of the catalog (5,262 in English when this was written, 4,779 before).
 A catalog that cannot be read leaves the tree as the mediator lists it.
 
@@ -377,7 +379,7 @@ videos of languages without a library of their own), in `jw media browse` and
 on the web server alike. The featured videos of the set-top boxes are listed
 as Featured's own, after its videos (one of them is in no other category).
 Sections numbered alike that the source lists out of order ("Day 2", "Day 1",
-"Day 3" of the convention releases) are put in order; ones counting down
+"Day 3" of the convention releases, "2. Tag" in German) are put in order; ones counting down
 ("Monthly Programs 2026" first) stay so.
 What is new (`jw new`, `/latest`) walks every top category, so a medium only
 one of them holds ("Other", "Satellite", the monthly programs by year) is

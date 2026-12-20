@@ -5,7 +5,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
+	"github.com/dgrieser/jw-cli/internal/i18n"
 	"github.com/dgrieser/jw-cli/internal/model"
 )
 
@@ -39,9 +41,28 @@ func (s *Service) RootCategories(ctx context.Context, lang string) ([]model.Cate
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(cats, func(c model.Category) bool {
+	cats = slices.DeleteFunc(cats, func(c model.Category) bool {
 		return c.Key == featuredMerged || slices.Contains(redundantRootCategories, c.Key)
-	}), nil
+	})
+	for i := range cats {
+		s.nameLatest(ctx, lang, &cats[i])
+	}
+	return cats, nil
+}
+
+// latestCategory is the media catalog's latest videos and audio, which it
+// names "Latest" in every language.
+const latestCategory = "LatestAudioVideo"
+
+// nameLatest names the catalog's latest media in the language, where it
+// carries the English name.
+func (s *Service) nameLatest(ctx context.Context, lang string, c *model.Category) {
+	if c.Key != latestCategory || c.Name != "Latest" {
+		return
+	}
+	if lng, err := s.Language(ctx, lang); err == nil {
+		c.Name = i18n.TextFor(lng.Locale).MediaLatest
+	}
 }
 
 // featured is Featured with the set-top boxes' featured videos it does not
@@ -68,25 +89,21 @@ func (s *Service) featured(ctx context.Context, lang string, limit, offset int) 
 }
 
 // numberedOrder puts subcategories numbered alike in order: "Day 2", "Day
-// 1", "Day 3" as Day 1, 2, 3. Numbered ones in an order of their own,
-// counting up or down ("Monthly Programs 2026" first), and others stay as
-// they are.
+// 1", "Day 3" as Day 1, 2, 3, as "2. Tag", "1. Tag", "3. Tag". Numbered ones
+// in an order of their own, counting up or down ("Monthly Programs 2026"
+// first), and others stay as they are.
 func numberedOrder(subs []model.Category) {
 	if len(subs) < 3 {
 		return
 	}
-	prefix := ""
+	pattern := ""
 	nums := make([]int, len(subs))
 	for i, c := range subs {
-		j := strings.LastIndex(c.Name, " ")
-		if j < 0 {
+		p, n, ok := numbered(c.Name)
+		if !ok || i > 0 && p != pattern {
 			return
 		}
-		n, err := strconv.Atoi(c.Name[j+1:])
-		if err != nil || i > 0 && c.Name[:j] != prefix {
-			return
-		}
-		prefix, nums[i] = c.Name[:j], n
+		pattern, nums[i] = p, n
 	}
 	if slices.IsSorted(nums) || slices.IsSortedFunc(nums, func(a, b int) int { return b - a }) {
 		return
@@ -96,4 +113,25 @@ func numberedOrder(subs []model.Category) {
 		order[c.Key] = nums[i]
 	}
 	slices.SortStableFunc(subs, func(a, b model.Category) int { return order[a.Key] - order[b.Key] })
+}
+
+// numbered is the one number in a name and the name around it, with # in
+// its place ("Day #" of "Day 2", "#. Tag" of "2. Tag").
+func numbered(name string) (string, int, bool) {
+	start := strings.IndexFunc(name, unicode.IsDigit)
+	if start < 0 {
+		return "", 0, false
+	}
+	end := start + strings.IndexFunc(name[start:], func(r rune) bool { return !unicode.IsDigit(r) })
+	if end < start {
+		end = len(name)
+	}
+	if strings.IndexFunc(name[end:], unicode.IsDigit) >= 0 {
+		return "", 0, false
+	}
+	n, err := strconv.Atoi(name[start:end])
+	if err != nil {
+		return "", 0, false
+	}
+	return name[:start] + "#" + name[end:], n, true
 }

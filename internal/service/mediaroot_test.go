@@ -290,6 +290,8 @@ func TestNumberedOrder(t *testing.T) {
 	}
 	for _, c := range []struct{ in, want []string }{
 		{[]string{"Day 2", "Day 1", "Day 3"}, []string{"Day 1", "Day 2", "Day 3"}},
+		{[]string{"2. Tag", "1. Tag", "3. Tag"}, []string{"1. Tag", "2. Tag", "3. Tag"}},
+		{[]string{"Day 2", "Day 1", "Day 3 of 4"}, []string{"Day 2", "Day 1", "Day 3 of 4"}},
 		{[]string{"Programs 2026", "Programs 2025", "Programs 2024"}, []string{"Programs 2026", "Programs 2025", "Programs 2024"}},
 		{[]string{"Day 2", "Night 1", "Day 3"}, []string{"Day 2", "Night 1", "Day 3"}},
 		{[]string{"Songs", "Day 1", "Day 3"}, []string{"Songs", "Day 1", "Day 3"}},
