@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // picturesMux is the library of libraryMux with one category whose article
@@ -110,5 +111,39 @@ func TestSplitCommand(t *testing.T) {
 	}
 	if _, ok := splitCommand("rm -rf /"); ok {
 		t.Error("a command that is no jw command was split")
+	}
+}
+
+// Off a terminal, the progress draws no status line: the output stays a
+// clean list of folders, with the summary at the end.
+func TestPicturesProgressOffTerminal(t *testing.T) {
+	var out strings.Builder
+	p := newPictureProgress(&out)
+	p.update(func(p *pictureProgress) { p.saved, p.pictures, p.empty, p.before = 2, 7, 3, 4 })
+	p.printf(&out, "%s\n", "pictures/library/x")
+	p.finish()
+	if strings.Contains(out.String(), "\r") || out.String() != "pictures/library/x\n" {
+		t.Errorf("output %q", out.String())
+	}
+	if got := p.summary(); !strings.HasPrefix(got, "2 with 7 pictures, 3 without, 0 failed, 4 done before, 0 listings in 0:0") {
+		t.Errorf("summary %q", got)
+	}
+	p.at = "library › Books"
+	if got := p.status(); !strings.Contains(got, "5 items: 2 with 7 pictures, 3 without · 4 done before") || !strings.HasSuffix(got, "library › Books") {
+		t.Errorf("status %q", got)
+	}
+}
+
+func TestPictureProgressHelpers(t *testing.T) {
+	if got := truncateColumns("library › Bücher › Enjoy Life", 12); got != "library › B…" {
+		t.Errorf("truncated to %q", got)
+	}
+	if got := truncateColumns("short", 12); got != "short" {
+		t.Errorf("truncated to %q", got)
+	}
+	for d, want := range map[time.Duration]string{65 * time.Second: "1:05", 3*time.Hour + 2*time.Minute + 1*time.Second: "3:02:01"} {
+		if got := clock(d); got != want {
+			t.Errorf("clock(%v) = %s, want %s", d, got, want)
+		}
 	}
 }

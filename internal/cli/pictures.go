@@ -75,6 +75,10 @@ finished items are still skipped.
 In each metadata.json, every picture names the file it was saved as
 ("file"), next to it in the folder.
 
+On a terminal, a status line at the bottom shows the progress: time, items
+with and without pictures, pictures saved, items done before, speed, and
+where the walk is. Off a terminal, the same line is written every minute.
+
 Examples:
   jw pictures -l de -d bilder               everything, in German
   jw pictures media -n 20                   the first 20 videos' pictures
@@ -107,11 +111,13 @@ Examples:
 			w := &pictureWalk{
 				a: a, ctx: ctx, dir: dir, done: done, limit: limit, refresh: refresh,
 				globals: stepFlags(cmd), slots: make(chan struct{}, workers), seen: map[string]bool{},
+				progress: newPictureProgress(a.Stderr),
 			}
 			for _, part := range args {
 				w.branch(pictureRoots[part], []string{part})
 			}
-			fmt.Fprintf(a.Stderr, "%d with pictures, %d without, %d failed\n", w.saved, w.empty, w.failed)
+			w.progress.finish()
+			fmt.Fprintln(a.Stderr, w.progress.summary())
 			if ctx.Err() != nil {
 				return &exitCodeError{code: 130, err: errors.New("stopped; run it again to carry on")}
 			}
@@ -150,10 +156,9 @@ type pictureWalk struct {
 	globals []string
 	slots   chan struct{}
 
-	mu                   sync.Mutex
-	seen                 map[string]bool
-	started              int
-	saved, empty, failed int
+	progress *pictureProgress
+	seen     map[string]bool
+	started  int
 }
 
 // step runs one jw command line, as a listing names it, with extra
@@ -185,7 +190,9 @@ func (w *pictureWalk) branch(command string, trail []string) bool {
 	if w.done.has(command) && !w.refresh {
 		return true
 	}
+	w.progress.update(func(p *pictureProgress) { p.at = strings.Join(trail, " › ") })
 	out, err := w.step(command, "-o", "json")
+	w.progress.update(func(p *pictureProgress) { p.listings++ })
 	if err != nil {
 		if w.ctx.Err() == nil {
 			w.say(w.a.Stderr, "%s: %v\n", command, err)
@@ -221,6 +228,7 @@ func (w *pictureWalk) branch(command string, trail []string) bool {
 			continue
 		}
 		if w.done.has(r.Command) {
+			w.progress.update(func(p *pictureProgress) { p.before++ })
 			continue
 		}
 		w.started++
@@ -242,11 +250,10 @@ func (w *pictureWalk) branch(command string, trail []string) bool {
 	return complete && w.ctx.Err() == nil
 }
 
-// say writes one line of the walk's: the items running at once take turns.
+// say writes one line of the walk's, above the progress: the items running
+// at once take turns.
 func (w *pictureWalk) say(out io.Writer, format string, args ...any) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	fmt.Fprintf(out, format, args...)
+	w.progress.printf(out, format, args...)
 }
 
 // full reports whether this run has started as many items as --limit lets
@@ -261,27 +268,30 @@ func (w *pictureWalk) item(r listedRow, trail []string) bool {
 		w.say(w.a.Stderr, "%s: %v\n", r.Command, err)
 		return false
 	}
+	w.progress.update(func(p *pictureProgress) { p.running++ })
 	_, err := w.step(r.Command, "--download-images", "--image-meta", "-o", "json",
 		"-d", folder, "-f", filepath.Join(folder, "metadata.json"))
-	if entries, _ := os.ReadDir(folder); len(entries) == 0 {
+	w.progress.update(func(p *pictureProgress) { p.running-- })
+	entries, _ := os.ReadDir(folder)
+	if len(entries) == 0 {
 		_ = os.Remove(folder) // nothing to keep: no pictures, or it failed
 	}
 	switch {
 	case w.ctx.Err() != nil:
 		return false
 	case err == nil:
-		w.mu.Lock()
-		w.saved++
-		w.mu.Unlock()
+		files := 0
+		for _, e := range entries {
+			if e.Name() != "metadata.json" && !strings.HasSuffix(e.Name(), ".part") {
+				files++
+			}
+		}
+		w.progress.update(func(p *pictureProgress) { p.saved++; p.pictures += files })
 		w.say(w.a.Stdout, "%s\n", folder)
 	case noPictures(err):
-		w.mu.Lock()
-		w.empty++
-		w.mu.Unlock()
+		w.progress.update(func(p *pictureProgress) { p.empty++ })
 	default:
-		w.mu.Lock()
-		w.failed++
-		w.mu.Unlock()
+		w.progress.update(func(p *pictureProgress) { p.failed++ })
 		w.say(w.a.Stderr, "%s: %v\n", r.Command, err)
 		return false
 	}

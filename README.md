@@ -553,6 +553,11 @@ none, and each listing whose items are all finished, so the next run
 neither downloads nor lists them again. An item stopped halfway is done
 again, its pictures downloaded anew. `--refresh` lists finished
 listings again, for what was added since; finished items stay skipped.
+On a terminal a status line at the bottom shows the progress: the time,
+the items finished with and without pictures, the pictures saved, the
+items an earlier run finished, the speed and where in the trees the walk
+is, the folders it saves scrolling above it. Off a terminal (a log, a
+service), the same line is written once a minute.
 `-n` ends the run after that many items, `--workers` (4) is how many are
 downloaded at once.
 
