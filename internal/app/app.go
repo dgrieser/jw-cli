@@ -86,6 +86,9 @@ type App struct {
 	// Capture, set when the command runs on jw serve for a client, records
 	// what the command does for the client to carry out (see NewCaptured).
 	Capture *Capture
+	// Unsaved keeps the command's listings from replacing the last one (see
+	// NewStep).
+	Unsaved bool
 	// shared says the service is someone else's — jw serve's — and is not
 	// the app's to close.
 	shared bool
@@ -102,6 +105,22 @@ func NewCaptured(f Flags, svc *service.Service, c *Capture) *App {
 	a := &App{Flags: f, Capture: c, shared: true}
 	a.Stdout = io.Discard
 	a.Stderr = captureWriter{c}
+	a.once.Do(func() {
+		a.svc = svc
+		a.http, a.cache = svc.HTTP, svc.Cache
+		a.mediator, a.pubmedia, a.search = svc.Mediator, svc.PubMedia, svc.Search
+		a.wol, a.jworg, a.resolver = svc.WOL, svc.JWOrg, svc.Langs
+	})
+	return a
+}
+
+// NewStep builds the app one step of a longer command runs in (jw pictures
+// runs jw commands one after another): around parent's service, so the steps
+// share its cache and clients, writing to stdout and stderr. Its listings are
+// not kept as the last one: the reader's stays as it was.
+func NewStep(f Flags, parent *App, stdout, stderr io.Writer) *App {
+	a := &App{Flags: f, Stdout: stdout, Stderr: stderr, shared: true, Unsaved: true}
+	svc := parent.Service()
 	a.once.Do(func() {
 		a.svc = svc
 		a.http, a.cache = svc.HTTP, svc.Cache

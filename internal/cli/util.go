@@ -49,6 +49,10 @@ func saveListing(a *app.App, rs *results.ResultSet) error {
 		a.Capture.Add(remote.Event{Kind: remote.KindSave, Listing: &saved})
 		return nil
 	}
+	if a.Unsaved {
+		_ = results.Save("", rs) // numbers and stamps, keeps nothing
+		return nil
+	}
 	return results.Save(a.Cache().Dir(), rs)
 }
 

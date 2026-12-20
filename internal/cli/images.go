@@ -48,7 +48,7 @@ func (f *imageFlags) write(ctx context.Context, a *app.App, pictures []model.Res
 			}
 		}
 		if len(files) == 0 {
-			return fmt.Errorf("%s: %s", header, a.Text().NoImages)
+			return noPicturesError{fmt.Sprintf("%s: %s", header, a.Text().NoImages)}
 		}
 		if err := downloadAll(ctx, a, files, f.dir); err != nil {
 			return err
@@ -60,3 +60,9 @@ func (f *imageFlags) write(ctx context.Context, a *app.App, pictures []model.Res
 	rs := results.ResultSet{Kind: kind, Query: query, Items: pictures, Detail: f.meta}
 	return writeListing(a, rs, header)
 }
+
+// noPicturesError is what --download-images answers for something without
+// pictures to download.
+type noPicturesError struct{ msg string }
+
+func (e noPicturesError) Error() string { return e.msg }

@@ -516,6 +516,43 @@ jw library lff -o json | jq -r '.items[] | select(.kind == "article") | .command
 Use the `command` rather than `jw show <n>` in a script: listing a row's
 pictures is a listing of its own, which takes the place of the last one.
 
+### Every picture: `jw pictures`
+
+```sh
+jw pictures -l de -d bilder                  # bible, library and media, in German
+jw pictures media -n 20                      # try it: the first 20 items
+jw pictures library --refresh                # carry on, and look for what was added
+```
+
+`jw pictures [bible|library|media|site ...]` walks the trees the way the
+loop above does, following each row's `command`, and downloads the pictures
+of every article, video and gallery into a folder of its own, named after
+the tree (`media/Videokategorien/JW Broadcasting/Monatliche
+Sendungen/pub-jwb-143_1_VIDEO`), with the `metadata.json` that
+`--image-meta` lists. Without a part, `bible`, `library` and `media` are
+walked; `site` is left out, jw.org's bot protection turning most of it away.
+
+| Part | From | To |
+|---|---|---|
+| `bible` | `jw bible books` | `jw bible gallery <n>` |
+| `library` | `jw library` | `jw article <docid>` |
+| `media` | `jw media browse` | `jw media info <LANK>` |
+| `site` | `jw site` | `jw article <url>` |
+
+It can be stopped at any time (Ctrl-C) and carries on where it stopped when
+run again into the same folder (`-d`, default `pictures`). What is finished
+is noted in `.done` there as soon as it is: each item, with pictures or
+none, and each listing whose items are all finished, so the next run
+neither downloads nor lists them again. An item stopped halfway is done
+again, the picture it was downloading resumed. `--refresh` lists finished
+listings again, for what was added since; finished items stay skipped.
+`-n` ends the run after that many items, `--workers` (4) is how many are
+downloaded at once.
+
+Each step runs as the command would on its own: with `--server` (or
+`$JW_SERVER`) on that jw serve, the pictures downloaded here. The steps'
+listings do not replace your last one.
+
 ### jw.org's own pages
 
 ```sh
