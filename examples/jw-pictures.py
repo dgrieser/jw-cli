@@ -1,189 +1,165 @@
 #!/usr/bin/env python3
 """Download every picture jw-cli reaches, in one language, with its metadata.
 
-Walks three trees through a jw serve's JSON API (and its jw command, which
-JW_SERVER sends to the same server):
-  bible/      the study bible's media gallery, book by book
-  library/    every document of the wol library (the publications)
-  media/      the pictures of every video and recording
+Walks the trees with the jw command alone: every listing names, on each row,
+the command that opens it ("command" in its JSON), so the script follows the
+rows that lead further down and adds the picture flags to the rest:
 
-Each folder gets the pictures and a metadata.json listing them with
-caption, description, credit, size, verses and the text they illustrate.
-A folder that already has its metadata.json is skipped, so an interrupted
-run picks up where it stopped.
+  bible/      jw bible books   -> jw bible gallery <n>
+  library/    jw library       -> jw library <path> ... -> jw article <docid>
+  media/      jw media browse  -> jw media browse <key> ... -> jw media info <LANK>
+  site/       jw site          -> jw site <path> ... -> jw article <url>
+              (not by default: jw.org's bot protection turns most of it away)
 
-  export JW_SERVER=https://jw.example.org JW_SERVER_KEY=jw_...
+Each item with pictures gets a folder with them and the metadata.json jw
+writes (caption, description, credit, size, verses, the text they
+illustrate). Every item done is noted in .done in the output folder, so an
+interrupted run picks up where it stopped. With JW_SERVER (and
+JW_SERVER_KEY) set, jw runs everything on that jw serve, drawing on its
+cache; the pictures are downloaded here.
+
   ./jw-pictures.py --lang de --out bilder [--only bible,library,media] [--limit N]
 """
 import argparse
 import itertools
 import json
-import mimetypes
 import os
 import re
+import shlex
 import subprocess
 import sys
-import urllib.parse
-import urllib.request
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
-SERVER = os.environ["JW_SERVER"].rstrip("/")
-KEY = os.environ["JW_SERVER_KEY"]
-WORKERS = 4  # be gentle: the server reads wol.jw.org for what it has not cached
+WORKERS = 4  # be gentle: wol.jw.org is read for anything not yet cached
 
-
-def api(path, **params):
-    url = f"{SERVER}/api/v1/{path}?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {KEY}"})
-    with urllib.request.urlopen(req, timeout=600) as r:
-        return json.load(r)
+# commands that list further rows, and what each part starts from
+BRANCHES = ("jw library", "jw media browse", "jw site")
+ROOTS = {
+    "bible": "jw bible books",
+    "library": "jw library",
+    "media": "jw media browse",
+    "site": "jw site",
+}
 
 
 def safe(name):
-    """A path part out of a title or path: no slashes, no oddities."""
-    return re.sub(r"[^\w.\- ]+", "_", name).strip()[:80] or "_"
+    """A path part out of a title or key: no slashes, no oddities."""
+    return re.sub(r"[^\w.\- ]+", "_", name or "").strip()[:80] or "_"
 
 
-def download(url, folder, stem):
-    """Saves url into folder as stem.<extension the server names>."""
-    req = urllib.request.Request(url, headers={"User-Agent": "jw-pictures"})
-    with urllib.request.urlopen(req, timeout=300) as r:
-        ext = mimetypes.guess_extension(r.headers.get_content_type()) or ".jpg"
-        path = os.path.join(folder, stem + ext)
-        with open(path, "wb") as f:
-            f.write(r.read())
-    return os.path.basename(path)
+def jw(command, lang, *extra):
+    """Runs a jw command line as a listing names it, in lang."""
+    args = shlex.split(command)
+    if args[:1] != ["jw"]:
+        raise ValueError(f"not a jw command: {command}")
+    return subprocess.run(args + ["-l", lang, *extra],
+                          capture_output=True, text=True)
 
 
-def save(folder, pictures):
-    """Downloads pictures ({"url": ..., the rest metadata}) into folder,
-    then writes metadata.json. Nothing at all for no pictures."""
-    if not pictures or os.path.exists(os.path.join(folder, "metadata.json")):
-        return
-    os.makedirs(folder, exist_ok=True)
-    for i, p in enumerate(pictures, 1):
-        try:
-            p["file"] = download(p["url"], folder, f"{i:03d}")
-        except Exception as e:  # one picture failing keeps the rest
-            p["error"] = str(e)
-    with open(os.path.join(folder, "metadata.json"), "w", encoding="utf-8") as f:
-        json.dump(pictures, f, ensure_ascii=False, indent=2)
-    print(f"{len(pictures):4d}  {folder}", flush=True)
+def listing(command, lang):
+    """The rows of a listing; bible books come as a bare list."""
+    r = jw(command, lang, "-o", "json")
+    if r.returncode:
+        raise RuntimeError(last_line(r.stderr))
+    out = json.loads(r.stdout)
+    return out if isinstance(out, list) else out.get("items") or []
 
 
-def bible(lang, out):
-    """The galleries through the CLI, which reads every picture's page for
-    its explanation, credit and verses; not every book has one."""
-    for book in range(1, 67):
-        folder = os.path.join(out, "bible", f"{book:02d}")
-        meta = os.path.join(folder, "metadata.json")
-        if os.path.exists(meta):
-            continue
-        os.makedirs(folder, exist_ok=True)
-        r = subprocess.run(["jw", "bible", "gallery", str(book), "-l", lang,
-                            "--download-images", "--image-meta", "-o", "json",
-                            "-d", folder, "-f", meta],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        if r.returncode:
-            if not os.listdir(folder):
-                os.rmdir(folder)
-            print(f"book {book}: {r.stderr.strip().splitlines()[-1]}", file=sys.stderr)
-            continue
-        print(f"      {folder}", flush=True)
+def last_line(text):
+    lines = (text or "").strip().splitlines()
+    return lines[-1] if lines else "failed"
 
 
-def library_docs(lang, kind="library", path="", trail=(), seen=None):
-    """Yields (folder trail, docid) for every document below a library page."""
-    seen = seen if seen is not None else set()
-    if (kind, path) in seen:
-        return
-    seen.add((kind, path))
+def walk(command, lang, trail, seen):
+    """Yields (folder trail, command) for every row below command that opens
+    something with pictures."""
     try:
-        page = api(f"pub/{kind}/{path}".rstrip("/"), lang=lang)
+        rows = listing(command, lang)
     except Exception as e:
-        print(f"{kind}/{path}: {e}", file=sys.stderr)
+        print(f"{command}: {e}", file=sys.stderr)
         return
-    for tab in page.get("tabs") or []:
-        if not tab.get("selected"):
-            yield from library_docs(lang, "library", tab["path"], trail, seen)
-    for g in page.get("groups") or []:
-        for c in g.get("cards") or []:
-            here = trail + (safe(c.get("title", "")),)
-            if c["kind"] in ("library", "publication") and c.get("path"):
-                yield from library_docs(lang, c["kind"], c["path"], here, seen)
-            elif c["kind"] == "document" and c.get("docid"):
-                yield trail, c["docid"]
-
-
-def library(lang, out, limit):
-    def one(item):
-        trail, docid = item
-        folder = os.path.join(out, "library", *trail, str(docid))
-        if os.path.exists(os.path.join(folder, "metadata.json")):
-            return
-        try:
-            art = api("article", target=docid, lang=lang)
-        except Exception as e:
-            print(f"{docid}: {e}", file=sys.stderr)
-            return
-        pictures = [dict(img, document=art.get("title"), docid=docid) for img in art.get("images") or []]
-        save(folder, pictures)
-
-    docs = library_docs(lang)
-    if limit:
-        docs = itertools.islice(docs, limit)
-    with ThreadPoolExecutor(WORKERS) as pool:
-        list(pool.map(one, docs))
-
-
-def media(lang, out, limit):
-    seen, queue, done = set(), [c["key"] for c in api("media/categories", lang=lang)], 0
-    while queue:
-        key = queue.pop(0)
-        if key in seen:
+    for row in rows:
+        cmd = row.get("command")
+        if not cmd or cmd in seen:
             continue
-        seen.add(key)
+        seen.add(cmd)
+        title = row.get("title") or row.get("name") or ""
+        if cmd.startswith(BRANCHES):
+            yield from walk(cmd, lang, trail + (safe(title),), seen)
+        else:
+            yield trail, cmd, title
+
+
+class Done:
+    """The commands already done, kept in a file for the next run."""
+
+    def __init__(self, out):
+        self.path = os.path.join(out, ".done")
+        self.lock = threading.Lock()
         try:
-            cat = api(f"media/categories/{key}", lang=lang)
-        except Exception as e:
-            print(f"{key}: {e}", file=sys.stderr)
-            continue
-        cat = cat.get("category", cat)
-        for sub in cat.get("subcategories") or []:
-            queue.append(sub["key"])
-        for m in cat.get("media") or []:
-            if m["lank"] in seen:
-                continue
-            seen.add(m["lank"])
-            # the largest of each shape, as jw media info --images lists them
-            pictures = []
-            for shape, sizes in sorted((m.get("images") or {}).items()):
-                for size in ("xl", "lg", "md", "sm", "xs"):
-                    if sizes.get(size):
-                        pictures.append({"url": sizes[size], "shape": shape, "size": size,
-                                         "title": m.get("title"), "description": m.get("description"),
-                                         "lank": m["lank"]})
-                        break
-            save(os.path.join(out, "media", safe(key), safe(m["lank"])), pictures)
-            done += 1
-            if limit and done >= limit:
-                return
+            with open(self.path, encoding="utf-8") as f:
+                self.cmds = set(f.read().splitlines())
+        except FileNotFoundError:
+            self.cmds = set()
+
+    def __contains__(self, cmd):
+        return cmd in self.cmds
+
+    def add(self, cmd):
+        with self.lock:
+            self.cmds.add(cmd)
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(cmd + "\n")
+
+
+def pictures(out, lang, done, item):
+    """Downloads the pictures of one row's command, with their metadata."""
+    trail, cmd, title = item
+    if cmd in done:
+        return
+    # the folder is named after what the command opens: docid, LANK, book
+    stem = shlex.split(cmd)[-1]
+    if stem.startswith("http"):
+        stem = stem.rstrip("/").rsplit("/", 1)[-1]
+    if cmd.startswith("jw bible gallery"):
+        stem = f"{int(stem):02d} {title}"
+    folder = os.path.join(out, *trail, safe(stem))
+    os.makedirs(folder, exist_ok=True)
+    r = jw(cmd, lang, "--download-images", "--image-meta", "-o", "json",
+           "-d", folder, "-f", os.path.join(folder, "metadata.json"))
+    if not os.listdir(folder):
+        os.rmdir(folder)  # nothing to keep: no pictures, or it failed
+    if r.returncode:
+        err = last_line(r.stderr)
+        # an item without pictures is done; any other failure is tried again
+        if not any(s in err for s in ("no pictures", "keine Bilder", "no gallery")):
+            print(f"{cmd}: {err}", file=sys.stderr)
+            return
+    else:
+        print(f"      {folder}", flush=True)
+    done.add(cmd)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--lang", default="de")
     ap.add_argument("--out", default="pictures")
-    ap.add_argument("--only", default="bible,library,media")
-    ap.add_argument("--limit", type=int, default=0, help="at most this many documents and media items (to try it out)")
+    ap.add_argument("--only", default="bible,library,media",
+                    help="the parts to walk: " + ",".join(ROOTS))
+    ap.add_argument("--limit", type=int, default=0,
+                    help="at most this many items a part (to try it out)")
     a = ap.parse_args()
-    parts = a.only.split(",")
-    if "bible" in parts:
-        bible(a.lang, a.out)
-    if "library" in parts:
-        library(a.lang, a.out, a.limit)
-    if "media" in parts:
-        media(a.lang, a.out, a.limit)
+    os.makedirs(a.out, exist_ok=True)
+    done, seen = Done(a.out), set()
+    for part in a.only.split(","):
+        if part not in ROOTS:
+            sys.exit(f"unknown part {part!r}; one of " + ",".join(ROOTS))
+        items = walk(ROOTS[part], a.lang, (part,), seen)
+        if a.limit:
+            items = itertools.islice(items, a.limit)
+        with ThreadPoolExecutor(WORKERS) as pool:
+            list(pool.map(lambda item: pictures(a.out, a.lang, done, item), items))
 
 
 if __name__ == "__main__":
