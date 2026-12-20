@@ -89,6 +89,11 @@ type App struct {
 	// Unsaved keeps the command's listings from replacing the last one (see
 	// NewStep).
 	Unsaved bool
+
+	// downloaded is where this command saved what it downloaded, by URL: a
+	// listing written after names each of its rows' file.
+	downloadedMu sync.Mutex
+	downloaded   map[string]string
 	// shared says the service is someone else's — jw serve's — and is not
 	// the app's to close.
 	shared bool
@@ -448,4 +453,22 @@ func (a *App) WriteJSON(v any) error {
 		return err
 	}
 	return a.Write(string(b))
+}
+
+// NoteDownload records that url was saved at path.
+func (a *App) NoteDownload(url, path string) {
+	a.downloadedMu.Lock()
+	defer a.downloadedMu.Unlock()
+	if a.downloaded == nil {
+		a.downloaded = map[string]string{}
+	}
+	a.downloaded[url] = path
+}
+
+// Downloaded is where this command saved url, if it did.
+func (a *App) Downloaded(url string) (string, bool) {
+	a.downloadedMu.Lock()
+	defer a.downloadedMu.Unlock()
+	path, ok := a.downloaded[url]
+	return path, ok
 }

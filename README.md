@@ -362,6 +362,13 @@ stretch of: its poster is the picture, the video is what `--download-images`
 The metadata is printed with `--no-urls` too: the flag hides where a picture is,
 not what it shows. `-o json` carries it as the `image` object of a result
 (`verses`, `context` among its fields) and on `images[]` of an article.
+With `--download-images`, each row names the file it was saved as (`file`,
+next to the listing that `-f` writes into the same folder, as `jw pictures`
+does), so a picture's metadata is found by its file and the other way round:
+
+```sh
+jq -r '.items[] | select(.file) | "\(.file)\t\(.image.caption // .title)"' metadata.json
+```
 
 ```sh
 jw article 1102025912 --images               # caption, alt text, credit, size
@@ -544,7 +551,7 @@ run again into the same folder (`-d`, default `pictures`). What is finished
 is noted in `.done` there as soon as it is: each item, with pictures or
 none, and each listing whose items are all finished, so the next run
 neither downloads nor lists them again. An item stopped halfway is done
-again, the picture it was downloading resumed. `--refresh` lists finished
+again, its pictures downloaded anew. `--refresh` lists finished
 listings again, for what was added since; finished items stay skipped.
 `-n` ends the run after that many items, `--workers` (4) is how many are
 downloaded at once.

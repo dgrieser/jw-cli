@@ -57,7 +57,8 @@ func TestPicturesCommand(t *testing.T) {
 		t.Fatalf("picture not downloaded (%v):\n%s", err, out)
 	}
 	meta, err := os.ReadFile(filepath.Join(folder, "metadata.json"))
-	if err != nil || !strings.Contains(string(meta), "Rahab at the window") || !strings.Contains(string(meta), "Josh. 2:4") {
+	if err != nil || !strings.Contains(string(meta), "Rahab at the window") || !strings.Contains(string(meta), "Josh. 2:4") ||
+		!strings.Contains(string(meta), `"file": "rahab.jpg"`) {
 		t.Errorf("metadata (%v):\n%s", err, meta)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "library", "Glossary", "2024362")); !os.IsNotExist(err) {
@@ -86,8 +87,13 @@ func TestPicturesRemote(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "library", "Glossary", "2024361", "rahab.jpg")); err != nil {
+	folder := filepath.Join(dir, "library", "Glossary", "2024361")
+	if _, err := os.Stat(filepath.Join(folder, "rahab.jpg")); err != nil {
 		t.Errorf("picture not downloaded: %v\n%s", err, out)
+	}
+	// the listing comes from the server, the file name from here
+	if meta, _ := os.ReadFile(filepath.Join(folder, "metadata.json")); !strings.Contains(string(meta), `"file": "rahab.jpg"`) {
+		t.Errorf("metadata names no file:\n%s", meta)
 	}
 }
 

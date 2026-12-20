@@ -61,6 +61,10 @@ type Result struct {
 	// 1102021201", "jw library all-publications/books"), for scripts that
 	// walk a listing; the picture flags (--images, ...) can be added to it.
 	Command string `json:"command,omitempty"`
+	// File is the name the row's file was saved under, when the command
+	// that lists it downloaded it (--download-images): next to the listing
+	// written with -f into the same folder.
+	File string `json:"file,omitempty"`
 }
 
 // SearchPage is one page of search or browse results.

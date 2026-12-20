@@ -68,9 +68,12 @@ command the listing names on its row, run as jw would run it: with --server
 Stop it at any time (Ctrl-C): the next run into the same folder carries on.
 What is finished is noted in .done there: each item, and each listing whose
 items are all finished, so the next run neither downloads nor lists them
-again. An item stopped halfway is done again, the picture it was
-downloading resumed. --refresh lists finished listings again, for what was
-added since; finished items are still skipped.
+again. An item stopped halfway is done again, its pictures downloaded
+anew. --refresh lists finished listings again, for what was added since;
+finished items are still skipped.
+
+In each metadata.json, every picture names the file it was saved as
+("file"), next to it in the folder.
 
 Examples:
   jw pictures -l de -d bilder               everything, in German

@@ -234,6 +234,7 @@ func downloadFile(ctx context.Context, a *app.App, d remote.Download) error {
 		}
 		return err
 	}
+	a.NoteDownload(d.URL, path)
 	if d.PathOnly {
 		return a.Write(path)
 	}

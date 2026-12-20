@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"html"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
@@ -24,6 +25,13 @@ func writeListing(a *app.App, rs results.ResultSet, header string) error {
 	if a.Capture != nil {
 		a.Capture.Add(remote.Event{Kind: remote.KindListing, Listing: &rs, Header: header})
 		return nil
+	}
+	// what this command downloaded is named on its row: on the client, where
+	// the files are, for a command run on jw serve
+	for i, r := range rs.Items {
+		if path, ok := a.Downloaded(r.FileURL); ok && r.FileURL != "" {
+			rs.Items[i].File = filepath.Base(path)
+		}
 	}
 	// Save numbers and stamps rs itself, so what is printed is what was saved
 	if err := saveListing(a, &rs); err != nil {
