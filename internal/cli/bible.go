@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"html"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -395,6 +396,9 @@ func newBibleBooksCmd(a *app.App) *cobra.Command {
 			// best effort: without a resolvable language the English names stand
 			lng, _ := a.Lang(cmd.Context())
 			books := a.Service().Books(cmd.Context(), lng)
+			for i := range books {
+				books[i].Command = jwCommand("bible", "gallery", strconv.Itoa(books[i].Number))
+			}
 			if format == render.JSON {
 				return a.WriteJSON(books)
 			}

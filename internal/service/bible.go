@@ -765,6 +765,9 @@ func (s *Service) WithGalleryMeta(ctx context.Context, m model.MediaAsset) model
 type Book struct {
 	Number int    `json:"number"`
 	Name   string `json:"name"`
+	// Command is the jw command that lists the book's pictures and videos,
+	// where jw names it ("jw bible gallery 1").
+	Command string `json:"command,omitempty"`
 }
 
 // Books lists the 66 bible books with their (localized) names.

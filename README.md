@@ -327,6 +327,7 @@ them, in place of its usual output:
 | `jw bible read <ref>`, `jw bible media <ref>` | the study bible's pictures and clips on the verses |
 | `jw bible gallery <book>` | the book's media gallery (it lists them without a flag) |
 | `jw media info <LANK>` | a video's or recording's pictures: the largest of each shape |
+| `jw show <n>` | those of an article, video or recording of the last listing |
 
 Both sites serve their pictures with EXIF/IPTC stripped, so nothing about one
 is readable from the file itself. Everything that is known about one is
@@ -476,6 +477,45 @@ jw download pub-jwbcov_201505_1_VIDEO -q 720p --subtitles
 jw download w --issue 202405 -F PDF
 ```
 
+### The Online Library's publications
+
+```sh
+jw library                                   # the categories: Bibles, Books, Watchtower, ...
+jw library all-publications/books            # the books
+jw library lff                               # a publication: its parts and articles
+jw library 3                                 # entry 3 of the last listing
+jw show 5                                    # read article 5
+jw show 5 --images                           # its pictures
+```
+
+`jw library` browses the publication tree of wol.jw.org, the same one the
+web server shows under `/pub`: categories lead to publications and issues,
+publications to their articles. A category or publication is opened by its
+path (the same in every language), its wol.jw.org address, or its number in
+the last listing; a publication whose contents wol splits over several pages
+lists those parts first.
+
+### Walking the trees from a script
+
+Every listing — `jw library`, `jw site`, `jw media browse`, `jw search`,
+`jw new`, ... — names on each row, in JSON output, the command that opens it
+(`command`): `jw library <path>` and `jw site <path>` for a row that leads
+further down, `jw media browse <key>` for a category, `jw media info <LANK>`
+for a video or recording, `jw article <docid|url>` for a document. `jw bible
+books` names `jw bible gallery <n>` for each book. A picture or file has none:
+`jw download <n>` saves it. The picture flags (`--images`, `--image-meta`,
+`--download-images`) can be added to any command that opens an article, a
+video or a gallery, and to `jw show <n>`:
+
+```sh
+# every picture of "Enjoy Life Forever!", with its metadata
+jw library lff -o json | jq -r '.items[] | select(.kind == "article") | .command' |
+  while read -r cmd; do eval "$cmd --download-images --image-meta -d pics/"; done
+```
+
+Use the `command` rather than `jw show <n>` in a script: listing a row's
+pictures is a listing of its own, which takes the place of the last one.
+
 ### jw.org's own pages
 
 ```sh
@@ -500,8 +540,8 @@ capitals gets one on each word ("Medizinische Datenbank"), and "jw" is
 written JW.
 
 Together the three trees reach the content of both sites: the publication
-tree of the web server (`/pub`, wol's library: every publication of the JW
-Library catalog), the media tree (`jw media browse`: every medium of the
+tree (`jw library`, and `/pub` on the web server: wol's library, every
+publication of the JW Library catalog), the media tree (`jw media browse`: every medium of the
 JW Library media catalog), and the site tree (`jw site`: every page of
 jw.org's sitemap). The Bible is read from wol's bibles (`jw bible`).
 
@@ -1348,8 +1388,8 @@ Every endpoint below needs an [API key](#api-keys) (`Authorization: Bearer
 | `GET /api/v1/media/items/{lank}` | — | `jw media info` |
 | `GET /api/v1/media/items/{lank}/text` | — | `jw media text` (`404` for an item without words) |
 | `GET /api/v1/pub` | `pub` or `docid`*, `issue`, `booknum`, `track`, `fileformat`, `allLangs=true` | `jw pub` |
-| `GET /api/v1/pub/library[/{path}]` | — | — (wol `/library/`: the categories, or the category, year or issue at the English `path`) |
-| `GET /api/v1/pub/publication/{path}` | — | — (wol `/publication/`: a publication's table of contents; `404` for one wol does not have) |
+| `GET /api/v1/pub/library[/{path}]` | — | `jw library` (wol `/library/`: the categories, or the category, year or issue at the English `path`) |
+| `GET /api/v1/pub/publication/{path}` | — | `jw library <path>` (wol `/publication/`: a publication's table of contents; `404` for one wol does not have) |
 | `GET /api/v1/pub/site[/{path}]` | — | `jw site` (jw.org's sitemap as a tree: a page with its sections and pages; `404` for a path the site has not) |
 | `GET /api/v1/glossary` | — | — (the words the glossaries of the language explain: `books` (the study bible's glossary, Insight, the Research Guide, as the library titles them), `terms` (`t` the word, `b` its book, `d` the document explaining it, `n` the entry's title when it is more than the word), `docURL` (a document's address without its docid), how words are matched (`caseSensitive`, `suffixes`), and `common`, the docids of the entries left out as words of every day. Read off the tables of contents once a week, like `/bible/reading`; `partial` when some of them could not be read. A language not in `--glossary-langs` has no terms) |
 | `GET /api/v1/dailytext` | `date`, `format`, `unfold`, `force=1`, `urls=0` | `jw dailytext` |

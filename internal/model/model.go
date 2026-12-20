@@ -57,6 +57,10 @@ type Result struct {
 	// rights line, pixel size. Printed even under --no-urls.
 	Image *ImageMeta `json:"image,omitempty"`
 	Pub   *PubKey    `json:"pub,omitempty"`
+	// Command is the jw command line that opens the row ("jw article
+	// 1102021201", "jw library all-publications/books"), for scripts that
+	// walk a listing; the picture flags (--images, ...) can be added to it.
+	Command string `json:"command,omitempty"`
 }
 
 // SearchPage is one page of search or browse results.

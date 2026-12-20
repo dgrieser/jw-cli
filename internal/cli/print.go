@@ -18,6 +18,7 @@ import (
 // writeListing prints a numbered result list (or JSON with -o json) and saves
 // it to the results cache so `jw show|open|download <index>` can act on it.
 func writeListing(a *app.App, rs results.ResultSet, header string) error {
+	withCommands(&rs)
 	// a listing is laid out for the reader's terminal and kept as the
 	// reader's last one: for a command run on jw serve, both on the client
 	if a.Capture != nil {

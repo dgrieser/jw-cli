@@ -18,7 +18,7 @@ var en = Messages{
 	PageSuffix:          " (page %d, %d per page)",
 	PageSuffixShort:     " — page %d",
 	SearchHeader:        "Search: %s",
-	ImagesIn:            "Images in %q",
+	ImagesIn:            "Images in “%s”",
 	MediaOn:             "Media on %s",
 	MediaCategories:     "Media categories",
 	MediaDescribed:      "%s (With Audio Descriptions)",
