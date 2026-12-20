@@ -84,14 +84,14 @@ func TestArticleImagesListing(t *testing.T) {
 }
 
 // The metadata is what the listing has to show once the URLs are gone: a
-// picture that says nothing about itself falls back to its index, which is
-// still what jw show|download takes — the URL is never the title.
+// picture that says nothing about itself is named by the start of the text
+// around it — the URL is never the title.
 func TestArticleImagesListingNoURLs(t *testing.T) {
 	out, err := runCmd(t, articleMux(t), "article", "2024360", "-l", "en", "--images", "--no-urls")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Caleb in Hebron", "Credit: © Example Picture Library", "Image 2"} {
+	for _, want := range []string{"Caleb in Hebron", "Credit: © Example Picture Library", "2. CALEB trusted in Jehovah."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q:\n%s", want, out)
 		}
@@ -162,6 +162,20 @@ func TestArticleTitleOnce(t *testing.T) {
 		}
 		if !strings.Contains(out, "A Page Without a Heading") {
 			t.Errorf("-o %s: a document without a heading lost its title:\n%s", format, out)
+		}
+	}
+}
+
+// --image-meta adds what a picture goes with: the verses cited around it and
+// the text it illustrates.
+func TestArticleImageMeta(t *testing.T) {
+	out, err := runCmd(t, articleMux(t), "article", "2024360", "-l", "en", "--image-meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Caleb in Hebron", "In the text: "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
 		}
 	}
 }

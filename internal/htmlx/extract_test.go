@@ -1,6 +1,7 @@
 package htmlx
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -135,5 +136,49 @@ func TestCompleteCitation(t *testing.T) {
 		if got := completeCitation(c.text, c.prev); got != c.want {
 			t.Errorf("completeCitation(%q, %q) = %q, want %q", c.text, c.prev, got, c.want)
 		}
+	}
+}
+
+// A study article as wol has it: numbered paragraphs, a picture whose
+// caption points to the one it illustrates, and one that points nowhere.
+const wolStudy = `<div id="article">
+<p class="qu">3. What did Isaiah foretell?</p>
+<p data-pid="10"><span class="parNum" data-pnum="3"><strong><sup>3</sup></strong></span> Isaiah foretold the increase. <strong>(Read</strong> <a href="/en/wol/bc/r1/lp-e/1/3/0" data-bid="4-1" class="b">Isaiah 60:22</a>.)<a class="fn" data-fnid="1" href="/fn">a</a> It came true.</p>
+<p data-pid="11"><span class="parNum" data-pnum="4"><strong><sup>4</sup></strong></span> Why does it matter?</p>
+<div><figure>
+<img src="/en/wol/mp/r1/lp-e/w26/2026/598" alt="A graph"/>
+<figcaption><p>Miraculous growth (See paragraph 3)</p></figcaption>
+</figure></div>
+<p data-pid="12"><span class="parNum" data-pnum="5"><strong><sup>5</sup></strong></span> We love one another. (<a href="/en/wol/bc/r1/lp-e/1/5/0" data-bid="5-1" class="b">John 13:35</a>)</p>
+<div><figure><img src="/en/wol/mp/r1/lp-e/w26/2026/600"/></figure></div>
+<p data-pid="13"><span class="parNum" data-pnum="6"><strong><sup>6</sup></strong></span> So we keep on.</p>
+</div>`
+
+func TestImagesContext(t *testing.T) {
+	imgs := Images(parseSel(t, wolStudy), "https://wol.jw.org")
+	if len(imgs) != 2 {
+		t.Fatalf("got %d images, want 2: %+v", len(imgs), imgs)
+	}
+	// the paragraph the caption points to, without its number and its
+	// footnote's marker, and the verse it cites
+	if want := "Isaiah foretold the increase. (Read Isaiah 60:22.) It came true."; imgs[0].Context != want {
+		t.Errorf("context = %q, want %q", imgs[0].Context, want)
+	}
+	if want := []string{"Isaiah 60:22"}; !slices.Equal(imgs[0].Verses, want) {
+		t.Errorf("verses = %q, want %q", imgs[0].Verses, want)
+	}
+	// a picture pointing nowhere: the paragraphs around it
+	if want := "We love one another. (John 13:35) … So we keep on."; imgs[1].Context != want {
+		t.Errorf("context = %q, want %q", imgs[1].Context, want)
+	}
+	if want := []string{"John 13:35"}; !slices.Equal(imgs[1].Verses, want) {
+		t.Errorf("verses = %q, want %q", imgs[1].Verses, want)
+	}
+}
+
+func TestVerseText(t *testing.T) {
+	verse := `<a class="cl vx vp study" href="/x"><strong>2</strong> </a>Now in those days<a class="b" data-bid="75-1" href="/b">+</a> a decree went out.<a class="fn" href="/f">*</a>`
+	if got, want := VerseText(verse), "Now in those days a decree went out."; got != want {
+		t.Errorf("VerseText = %q, want %q", got, want)
 	}
 }

@@ -8,12 +8,14 @@ import (
 	htmlpkg "html"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/dgrieser/jw-cli/internal/api/pubmedia"
 	"github.com/dgrieser/jw-cli/internal/api/wol"
 	"github.com/dgrieser/jw-cli/internal/bibleref"
+	"github.com/dgrieser/jw-cli/internal/htmlx"
 	"github.com/dgrieser/jw-cli/internal/httpx"
 	"github.com/dgrieser/jw-cli/internal/i18n"
 	"github.com/dgrieser/jw-cli/internal/model"
@@ -594,14 +596,19 @@ func (s *Service) Research(ctx context.Context, lng model.Language, input string
 }
 
 // BibleMedia lists images and clips attached to the verses of the references.
-// With meta, what the study pane leaves out is read from each item's gallery
-// page (best effort); a download-bound listing skips that, and fails where a
+// What the study pane leaves out of a picture — its explanation, credit,
+// full-size rendition and further verses — is read from its gallery page
+// (best effort, cached). A strict, download-bound listing fails where a
 // clip's file cannot be found, since the file is what it is for.
-func (s *Service) BibleMedia(ctx context.Context, lng model.Language, input string, meta bool) ([]model.Result, error) {
+func (s *Service) BibleMedia(ctx context.Context, lng model.Language, input string, strict bool) ([]model.Result, error) {
 	var items []model.Result
 	var clipErr error
-	err := s.ForEachStudySection(ctx, lng, input, func(ref string, _ model.Verse, sec model.StudySection) {
+	err := s.ForEachStudySection(ctx, lng, input, func(ref string, v model.Verse, sec model.StudySection) {
 		for _, m := range sec.Media {
+			// the verse it is attached to, and that verse's words as the
+			// text it illustrates
+			m.Verses = []string{ref}
+			m.Context = htmlx.VerseText(v.HTML)
 			if lank := clipLANK(m.FinderLink); lank != "" {
 				r, err := s.clipResult(ctx, lng, lank, m, ref)
 				if err != nil && clipErr == nil {
@@ -610,18 +617,66 @@ func (s *Service) BibleMedia(ctx context.Context, lng model.Language, input stri
 				items = append(items, r)
 				continue
 			}
-			if meta {
-				m = s.WithGalleryMeta(ctx, m)
-			}
+			m = s.WithGalleryMeta(ctx, m)
+			m.Verses = distinctVerses(m.Verses, s.BookTable(ctx, lng))
 			r := ImageResult(m, ref)
 			r.JWLink = m.FinderLink
 			items = append(items, r)
 		}
 	})
-	if err == nil && !meta {
+	if err == nil && strict {
 		err = clipErr
 	}
 	return items, err
+}
+
+// WithGalleryPages fills in what a gallery's tiles leave out of each
+// picture, read from its gallery page as WithGalleryMeta does: its
+// explanation, credit, full size and the verses it goes with. A page that
+// cannot be read leaves its row as it is.
+func (s *Service) WithGalleryPages(ctx context.Context, lng model.Language, rows []model.Result) []model.Result {
+	out := slices.Clone(rows)
+	table := s.BookTable(ctx, lng)
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, excerptWorkers)
+	for i := range out {
+		r := &out[i]
+		if r.WOLLink == "" {
+			continue
+		}
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			m := model.MediaAsset{URL: r.FileURL, SourceURL: r.WOLLink, Caption: r.Title}
+			m = s.WithGalleryMeta(ctx, m)
+			m.Verses = distinctVerses(m.Verses, table)
+			r.Image = m.Meta()
+			if r.Kind == "image" && m.URL != "" {
+				r.FileURL, r.ImageURL = m.URL, m.URL
+			}
+		})
+	}
+	wg.Wait()
+	return out
+}
+
+// distinctVerses leaves out a verse named again in another spelling: the
+// gallery abbreviates the verse a picture is attached to ("Lu 2:7" after
+// "Luke 2:7"). One that cannot be read stays.
+func distinctVerses(verses []string, t *bibleref.Table) []string {
+	var out []string
+	var seen [][]bibleref.Ref
+	for _, v := range verses {
+		refs, err := bibleref.Parse(v, t)
+		if err == nil && slices.ContainsFunc(seen, func(o []bibleref.Ref) bool { return slices.Equal(o, refs) }) {
+			continue
+		}
+		if err == nil {
+			seen = append(seen, refs)
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // clipLANK is the video a study pane's media entry plays a stretch of, from
@@ -650,6 +705,7 @@ func (s *Service) clipResult(ctx context.Context, lng model.Language, lank strin
 	r := model.Result{
 		Kind: "video", Title: cmp.Or(m.Caption, m.Alt, lank), Context: ref,
 		LANK: lank, ImageURL: m.URL, JWLink: m.FinderLink,
+		Image: m.Meta(), // its poster's words, verse and verse text
 	}
 	item, err := s.Mediator.MediaItem(ctx, lng.Symbol, lank)
 	if err != nil {
@@ -695,6 +751,11 @@ func (s *Service) WithGalleryMeta(ctx context.Context, m model.MediaAsset) model
 	} {
 		if *f.dst == "" {
 			*f.dst = f.src
+		}
+	}
+	for _, v := range g.Verses {
+		if !slices.Contains(m.Verses, v) {
+			m.Verses = append(m.Verses, v)
 		}
 	}
 	return m

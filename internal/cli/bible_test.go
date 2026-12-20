@@ -394,3 +394,26 @@ func TestBibleBooks(t *testing.T) {
 		t.Fatalf("books output:\n%s", out)
 	}
 }
+
+// jw bible read takes the picture flags of every command with pictures:
+// --image-meta lists the verse's picture with the verse it is attached to,
+// the ones its gallery page relates it to, and the verse's words.
+func TestBibleReadImageMeta(t *testing.T) {
+	out, err := runCmd(t, bibleMux(t), "bible", "read", "-l", "en", "--image-meta", "John 3:17")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Roman Judge", "Verses: John 3:17; Ac 18:12", "In the text: "} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	// without --image-meta the listing stays short
+	out, err = runCmd(t, bibleMux(t), "bible", "media", "-l", "en", "John 3:17")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Verses:") || strings.Contains(out, "In the text:") {
+		t.Errorf("--image-meta lines without the flag:\n%s", out)
+	}
+}

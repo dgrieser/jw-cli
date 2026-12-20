@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"html"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"github.com/dgrieser/jw-cli/internal/app"
 	"github.com/dgrieser/jw-cli/internal/model"
 	"github.com/dgrieser/jw-cli/internal/render"
-	"github.com/dgrieser/jw-cli/internal/results"
 	"github.com/dgrieser/jw-cli/internal/service"
 )
 
@@ -43,6 +43,7 @@ func newBibleReadCmd(a *app.App) *cobra.Command {
 		depth      int
 		assumeYes  bool
 		noOutlines bool
+		images     imageFlags
 	)
 	cmd := &cobra.Command{
 		Use:   "read <reference...>",
@@ -83,7 +84,9 @@ Examples:
   jw bible read "Joh 3:16" --bible-all
   jw bible read -l de "Matthäus 24:14"
   jw bible read John 3:16 --unfold 1
-  jw bible read "Ge 1" --no-outlines`,
+  jw bible read "Ge 1" --no-outlines
+  jw bible read "Luke 2" --images       the pictures of the study bible on the chapter
+  jw bible read "Luke 2" --image-meta   ... with their verses and explanations`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -97,6 +100,9 @@ Examples:
 			lng, err := a.Lang(ctx)
 			if err != nil {
 				return err
+			}
+			if images.wanted() {
+				return writeVersePictures(ctx, a, lng, strings.Join(args, " "), &images)
 			}
 			res, err := a.Service().ReadPassages(ctx, lng, service.ReadRequest{
 				Refs: strings.Join(args, " "), Edition: edition, AllBibles: allBibles,
@@ -121,6 +127,7 @@ Examples:
 	cmd.Flags().IntVar(&depth, "unfold", 0, "print the study notes and the text behind every reference, following references this many levels deep")
 	cmd.Flags().BoolVarP(&assumeYes, "yes", "y", false, "do not ask before an unfold that needs many requests")
 	cmd.Flags().BoolVar(&noOutlines, "no-outlines", false, "leave out the headings of the book's outline between the verses")
+	images.bind(cmd, "the verses (the study bible's)")
 	return cmd
 }
 
@@ -229,58 +236,73 @@ func newBibleXrefsCmd(a *app.App) *cobra.Command {
 
 func newBibleMediaCmd(a *app.App) *cobra.Command {
 	var (
-		doDL    bool
-		dir     string
+		images  imageFlags
 		quality string
 	)
 	cmd := &cobra.Command{
 		Use:   "media <reference...>",
 		Short: "Show images and clips attached to a verse (with captions)",
-		Args:  cobra.MinimumNArgs(1),
+		Long: `List the pictures and video clips the study bible attaches to the verses,
+with their captions; jw bible read takes the same flags.
+
+Examples:
+  jw bible media "Luke 2:7"
+  jw bible media "Luke 2:7" --image-meta     with the verse, explanation and credit
+  jw bible media "Luke 2" --download-images -d pics/`,
+		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			lng, err := a.Lang(ctx)
 			if err != nil {
 				return err
 			}
-			items, err := a.Service().BibleMedia(ctx, lng, strings.Join(args, " "), !doDL)
-			if err != nil {
-				return err
+			if images.download && cmd.Flags().Changed("quality") {
+				return downloadVerseMedia(ctx, a, lng, strings.Join(args, " "), &images, quality)
 			}
-			if doDL {
-				if len(items) == 0 {
-					return fmt.Errorf("no media found")
-				}
-				// a clip is the stretch of a whole video, which is what
-				// there is to save: in the rendition asked for
-				var pictures []model.Result
-				for _, it := range items {
-					if it.Kind != "video" || it.LANK == "" || !cmd.Flags().Changed("quality") {
-						pictures = append(pictures, it)
-						continue
-					}
-					item, err := a.Service().MediaItem(ctx, lng.Symbol, it.LANK)
-					if err != nil {
-						return err
-					}
-					if err := downloadMedia(ctx, a, item, downloadOpts{quality: quality, qualitySet: true, dir: dir}); err != nil {
-						return err
-					}
-				}
-				if len(pictures) == 0 {
-					return nil
-				}
-				return downloadAll(ctx, a, pictures, dir)
-			}
-			rs := results.ResultSet{Kind: "bible-media", Query: strings.Join(args, " "), Items: items}
-			return writeListing(a, rs, fmt.Sprintf(a.Text().MediaOn, strings.Join(args, " ")))
+			return writeVersePictures(ctx, a, lng, strings.Join(args, " "), &images)
 		},
 	}
-	cmd.Flags().BoolVar(&doDL, "download", false, "download the media files")
-	cmd.Flags().StringVarP(&dir, "dir", "d", "", "download directory")
+	images.bind(cmd, "the verses")
 	cmd.Flags().StringVarP(&quality, "quality", "q", "best",
-		"video quality of a clip's video (the whole video is saved; the listing names the clip's stretch): best, worst, 1080p, 720p, 480p, 360p, 240p")
+		"with --download-images, the video quality of a clip's video (the whole video is saved; the listing names the clip's stretch): best, worst, 1080p, 720p, 480p, 360p, 240p")
 	return cmd
+}
+
+// writeVersePictures lists, or downloads, the pictures and clips the study
+// bible attaches to the verses of refs, each picture in its full size.
+func writeVersePictures(ctx context.Context, a *app.App, lng model.Language, refs string, images *imageFlags) error {
+	items, err := a.Service().BibleMedia(ctx, lng, refs, images.download)
+	if err != nil {
+		return err
+	}
+	return images.write(ctx, a, items, "bible-media", refs, fmt.Sprintf(a.Text().MediaOn, refs))
+}
+
+// downloadVerseMedia downloads a verse's pictures, and the videos its clips
+// are stretches of in the quality asked for: no rendition holds a clip alone.
+func downloadVerseMedia(ctx context.Context, a *app.App, lng model.Language, refs string, images *imageFlags, quality string) error {
+	items, err := a.Service().BibleMedia(ctx, lng, refs, true)
+	if err != nil {
+		return err
+	}
+	var pictures []model.Result
+	for _, it := range items {
+		if it.Kind != "video" || it.LANK == "" {
+			pictures = append(pictures, it)
+			continue
+		}
+		item, err := a.Service().MediaItem(ctx, lng.Symbol, it.LANK)
+		if err != nil {
+			return err
+		}
+		if err := downloadMedia(ctx, a, item, downloadOpts{quality: quality, qualitySet: true, dir: images.dir}); err != nil {
+			return err
+		}
+	}
+	if len(pictures) == 0 {
+		return nil
+	}
+	return images.write(ctx, a, pictures, "bible-media", refs, fmt.Sprintf(a.Text().MediaOn, refs))
 }
 
 func newBibleResearchCmd(a *app.App) *cobra.Command {

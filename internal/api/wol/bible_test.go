@@ -298,6 +298,11 @@ func TestGalleryItem(t *testing.T) {
 	if got.SourceURL != url {
 		t.Errorf("source = %q, want the URL it was asked for", got.SourceURL)
 	}
+	// the verses the page relates the picture to, then those its
+	// description cites
+	if want := []string{"Joh 3:17", "Ac 18:12"}; !slices.Equal(got.Verses, want) {
+		t.Errorf("verses = %q, want %q", got.Verses, want)
+	}
 	// second call is served from the cache
 	if _, err := c.GalleryItem(context.Background(), url); err != nil {
 		t.Fatal(err)

@@ -2,6 +2,8 @@ package service
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/dgrieser/jw-cli/internal/model"
 )
@@ -48,6 +50,33 @@ func BestImage(images map[string]map[string]string) string {
 		}
 	}
 	return ""
+}
+
+// imageSizes are the mediator's sizes of a picture, largest first.
+var imageSizes = []string{"xl", "lg", "md", "sm", "xs"}
+
+// MediaPictures lists the pictures of a media item as rows: the largest of
+// each shape the mediator has ("wss" wide, "sqr" square, "pnr" panorama,
+// "cvr" cover ...), named by the item's title and described by its
+// description.
+func MediaPictures(item model.MediaItem) []model.Result {
+	shapes := slices.Sorted(maps.Keys(item.Images))
+	var out []model.Result
+	for _, shape := range shapes {
+		for _, size := range imageSizes {
+			u := item.Images[shape][size]
+			if u == "" {
+				continue
+			}
+			out = append(out, model.Result{
+				Kind: "image", Title: item.Title, Context: shape + " " + size,
+				FileURL: u, ImageURL: u,
+				Image: &model.ImageMeta{Caption: item.Title, Description: item.Description},
+			})
+			break
+		}
+	}
+	return out
 }
 
 // PickBest is the largest rendition of a media item: the highest frame, and of

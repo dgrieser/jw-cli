@@ -283,13 +283,13 @@ jw bible read -l de "Matthäus 24:14"         # localized book names
 jw bible read "Ge 1" --no-outlines           # without the book outline's headings
 jw bible notes John 3:16                     # study notes (nwtsty)
 jw bible xrefs John 3:16 -r                  # cross references + full text, each headed
-jw bible media John 3:16 --download          # verse images/clips w/ captions, credits
-jw bible media John 3:16 --download -q 240p  # a clip saves its whole video: in this quality
+jw bible media John 3:16                     # verse images/clips w/ captions, credits
+jw bible media John 3:16 --download-images -q 240p  # a clip saves its whole video: in this quality
 jw bible research John 3:16 -x               # research guide + excerpts (a failed one says why)
 jw bible intro Genesis                       # facts, noteworthy facts or transcript, video
 jw bible intro Mt --download -q 480p         # the introduction's video
 jw bible outline Genesis                     # outline of contents (overview for Mt-Acts)
-jw bible gallery Matthew                     # media gallery by chapter; --download pictures
+jw bible gallery Matthew                     # media gallery by chapter; --download-images
 jw bible content Genesis 3                   # what si, the highlights, the handbook, Insight say on it
 jw bible cited "Jer 31:15"                   # publications citing that verse
 jw bible cited "Mt 24:14" --include w,g      # only Watchtower and Awake!
@@ -305,39 +305,69 @@ jw bible books                               # book numbers/names
 jw article 1102025912                        # by MEPS document id (via wol)
 jw article https://wol.jw.org/en/wol/d/r1/lp-e/1102025912
 jw article <url> --refs                      # bible verses cited in the article
-jw article <url> --images                    # list images (then: jw download 2)
+jw article <url> --images                    # list its pictures (then: jw download 2)
+jw article <url> --image-meta                # ... with verses and the text they illustrate
 jw article <url> --download-images -d pics/
 ```
 
-### Image metadata
+### Pictures
 
-Both sites serve their illustrations with EXIF/IPTC stripped, so nothing about a
-picture is readable from the file itself. Everything that is known about one is
-written down in the page that references it, and that is what jw-cli collects
-with every image:
+Every command that shows something with pictures takes the same flags for
+them, in place of its usual output:
+
+| Flag | Meaning |
+|---|---|
+| `--images` | List the pictures, numbered: `jw show <n>` spells one out, `jw download <n>` saves it. |
+| `--image-meta` | List them with everything known about them (below). |
+| `--download-images` | Download all of them, with `-d, --dir` for the target; with `--image-meta`, their listing follows. |
+
+| Command | Pictures |
+|---|---|
+| `jw article`, `jw dailytext`, `jw meetings` (and its parts) | the document's illustrations |
+| `jw bible read <ref>`, `jw bible media <ref>` | the study bible's pictures and clips on the verses |
+| `jw bible gallery <book>` | the book's media gallery (it lists them without a flag) |
+| `jw media info <LANK>` | a video's or recording's pictures: the largest of each shape |
+
+Both sites serve their pictures with EXIF/IPTC stripped, so nothing about one
+is readable from the file itself. Everything that is known about one is
+written down in the pages around it, and that is what jw-cli collects:
 
 - **caption** and **alt text** from the figure (jw.org keeps them in the
   `data-img-att-alt`/`figcaption` markup of a responsive image, wol on the
   `<img>` tag);
 - the **credit line** the sites print beside a picture (`.imgCredit`), e.g.
   `© www.BibleLandPictures.com/Alamy`;
-- the **pixel size**, where the markup states it.
+- the **pixel size**, where the markup states it;
+- the **verses** it goes with: a verse picture's own verse and those its
+  gallery page relates it to or its explanation cites; a document picture's,
+  those cited in its caption and in the text it illustrates;
+- the **text it illustrates**: the paragraph its caption points to ("See
+  paragraph 3", in any language, where the document numbers its paragraphs),
+  else the paragraphs before and after it; a verse picture's verse. A picture
+  that says nothing about itself is named by the start of it.
 
-A study-bible verse picture keeps its explanation and its credit on the gallery
-page its thumbnail links to, so `jw bible media` reads that page as well
-(cached) and lists the full-size rendition instead of the
-thumbnail. Failing to reach it costs the extra words, not the entry. A verse's
-clip is listed as the video it plays a stretch of: its poster is the picture,
-the video is what `--download` and `jw download` save.
+`--images` prints the caption, description, alt text, credit and size;
+`--image-meta` adds the caption where the title is something else, the verses
+and the start of the text it illustrates; `jw show <n>` prints all of it.
+
+A study-bible verse picture keeps its explanation, its credit and its related
+verses on the gallery page its thumbnail links to, so verse pictures and
+`jw bible gallery --image-meta` read that page as well (cached) and use the
+full-size rendition instead of the thumbnail. Failing to reach it costs the
+extra words, not the entry. A verse's clip is listed as the video it plays a
+stretch of: its poster is the picture, the video is what `--download-images`
+(in the quality `-q` names) and `jw download` save.
 
 The metadata is printed with `--no-urls` too: the flag hides where a picture is,
-not what it shows. `-o json` carries it as the `image` object of a result and on
-`images[]` of an article.
+not what it shows. `-o json` carries it as the `image` object of a result
+(`verses`, `context` among its fields) and on `images[]` of an article.
 
 ```sh
 jw article 1102025912 --images               # caption, alt text, credit, size
-jw bible media "Luke 2:7"                    # + the gallery explanation
-jw show 1                                    # the same for one listed image
+jw meetings weekend --image-meta             # + the verses and the paragraph each illustrates
+jw bible read "Luke 2" --image-meta          # the chapter's pictures, with their verses
+jw media info pub-jwb-144_1_VIDEO --images   # a program's thumbnails and covers
+jw show 1                                    # all of it for one listed picture
 ```
 
 ### Media (JW Broadcasting library)
@@ -507,8 +537,7 @@ the two meeting parts — takes the same flags for what to do with it:
 | Flag | Meaning |
 |---|---|
 | `--refs` | List the bible verses the document cites, each linked to the verse. |
-| `--images` | List its illustrations with everything the page says about them — caption, alt text, credit line, pixel size — downloadable by index. |
-| `--download-images` | Download all of them, with `-d, --dir` for the target. |
+| `--images`, `--image-meta`, `--download-images` | List, describe or download its pictures (see [Pictures](#pictures)). |
 | `--unfold N` | Print the text behind every citation, following references `N` levels deep. Verses also bring their study material. |
 
 ```sh

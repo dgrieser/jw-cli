@@ -108,7 +108,7 @@ func (s *Server) apiBibleResearch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiBibleMedia(w http.ResponseWriter, r *http.Request) {
 	s.bibleEntries(w, r, func(r *http.Request, lng model.Language, ref string) (any, error) {
-		return s.svc.BibleMedia(r.Context(), lng, ref, true)
+		return s.svc.BibleMedia(r.Context(), lng, ref, false)
 	})
 }
 

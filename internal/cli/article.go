@@ -13,7 +13,6 @@ import (
 	"github.com/dgrieser/jw-cli/internal/app"
 	"github.com/dgrieser/jw-cli/internal/model"
 	"github.com/dgrieser/jw-cli/internal/render"
-	"github.com/dgrieser/jw-cli/internal/results"
 	"github.com/dgrieser/jw-cli/internal/service"
 )
 
@@ -24,9 +23,7 @@ import (
 // behavior.
 type articleView struct {
 	refs      bool
-	images    bool
-	dlImages  bool
-	dir       string
+	images    imageFlags
 	unfold    int
 	assumeYes bool
 }
@@ -37,9 +34,7 @@ type articleView struct {
 func (v *articleView) bind(cmd *cobra.Command) {
 	fl := cmd.Flags()
 	fl.BoolVar(&v.refs, "refs", false, "list the bible verses referenced in the document")
-	fl.BoolVar(&v.images, "images", false, "list the images of the document (downloadable by index)")
-	fl.BoolVar(&v.dlImages, "download-images", false, "download all images of the document")
-	fl.StringVarP(&v.dir, "dir", "d", "", "download directory for --download-images")
+	v.images.bind(cmd, "the document")
 	fl.IntVar(&v.unfold, "unfold", 0, "print the text behind every citation, following references this many levels deep")
 	fl.BoolVarP(&v.assumeYes, "yes", "y", false, "do not ask before an unfold that needs many requests")
 }
@@ -48,15 +43,9 @@ func (v *articleView) bind(cmd *cobra.Command) {
 // itself.
 func (v *articleView) write(ctx context.Context, a *app.App, art model.Article) error {
 	switch {
-	case v.dlImages:
-		if len(art.Images) == 0 {
-			return fmt.Errorf("no images found in %q", art.Title)
-		}
-		return downloadAll(ctx, a, service.ImagesToResults(art), v.dir)
-	case v.images:
-		items := service.ImagesToResults(art)
-		rs := results.ResultSet{Kind: "article-images", Query: art.Title, Items: items}
-		return writeListing(a, rs, fmt.Sprintf(a.Text().ImagesIn, art.Title))
+	case v.images.wanted():
+		return v.images.write(ctx, a, service.ImagesToResults(art), "article-images", art.Title,
+			fmt.Sprintf(a.Text().ImagesIn, art.Title))
 	case v.refs:
 		return writeScriptureRefs(a, art)
 	}
@@ -89,7 +78,8 @@ Examples:
   jw article 1102025912
   jw article https://wol.jw.org/en/wol/d/r1/lp-e/1102025912
   jw article 1102025912 --refs           list bible verses cited in the article
-  jw article 1102025912 --images         list images (downloadable by index)
+  jw article 1102025912 --images         list its pictures (jw download <n> saves one)
+  jw article 1102025912 --image-meta     ... with captions, verses and the text they illustrate
   jw article 1102025912 --download-images -d ./pics`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

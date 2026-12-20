@@ -16,7 +16,6 @@ import (
 	"github.com/dgrieser/jw-cli/internal/model"
 	"github.com/dgrieser/jw-cli/internal/remote"
 	"github.com/dgrieser/jw-cli/internal/render"
-	"github.com/dgrieser/jw-cli/internal/results"
 	"github.com/dgrieser/jw-cli/internal/service"
 	"github.com/dgrieser/jw-cli/internal/subtitles"
 )
@@ -216,20 +215,21 @@ Examples:
 func newBibleGalleryCmd(a *app.App) *cobra.Command {
 	var (
 		edition string
-		doDL    bool
-		dir     string
+		images  imageFlags
 	)
 	cmd := &cobra.Command{
 		Use:   "gallery <book>",
 		Short: "List a bible book's media gallery: its pictures and videos by chapter",
 		Long: `List the media gallery of a bible book, as the study edition has it:
 the pictures and videos of each chapter, numbered like any other listing, so
-jw show and jw download take a row's number. --download saves every picture.
-Not every book has a gallery.
+jw show and jw download take a row's number. --download-images saves every
+picture; --image-meta reads each one's page for its explanation, credit and
+the verses it goes with. Not every book has a gallery.
 
 Examples:
   jw bible gallery Matthew
-  jw bible gallery Mt --download -d pictures`,
+  jw bible gallery Mt --image-meta
+  jw bible gallery Mt --download-images -d pictures`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			format, err := a.Format()
@@ -245,24 +245,26 @@ Examples:
 				return err
 			}
 			items := galleryResults(g)
-			if doDL {
+			if images.meta {
+				items = a.Service().WithGalleryPages(cmd.Context(), lng, items)
+			}
+			if images.download {
 				var pictures []model.Result
 				for _, it := range items {
-					if it.Kind == "image" && it.FileURL != "" {
+					if it.Kind == "image" {
 						pictures = append(pictures, it)
 					}
 				}
-				return downloadAll(cmd.Context(), a, pictures, dir)
+				items = pictures
 			}
-			if format == render.JSON {
+			if format == render.JSON && !images.wanted() {
 				return a.WriteJSON(g)
 			}
-			return writeListing(a, results.ResultSet{Kind: "bible-gallery", Query: strings.Join(args, " "), Items: items}, g.Title)
+			return images.write(cmd.Context(), a, items, "bible-gallery", strings.Join(args, " "), g.Title)
 		},
 	}
 	editionFlag(cmd, &edition)
-	cmd.Flags().BoolVar(&doDL, "download", false, "download the pictures")
-	cmd.Flags().StringVarP(&dir, "dir", "d", "", "download directory")
+	images.bind(cmd, "the gallery")
 	return cmd
 }
 
@@ -274,7 +276,10 @@ func galleryResults(g model.BookGallery) []model.Result {
 	var out []model.Result
 	for _, grp := range g.Groups {
 		for _, t := range grp.Items {
-			r := model.Result{Kind: "image", Title: t.Title, Context: grp.Heading, WOLLink: t.URL, ImageURL: t.Image}
+			r := model.Result{
+				Kind: "image", Title: t.Title, Context: grp.Heading, WOLLink: t.URL, ImageURL: t.Image,
+				Image: &model.ImageMeta{Caption: t.Title},
+			}
 			if t.Video {
 				r.Kind = "video"
 			} else {

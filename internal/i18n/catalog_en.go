@@ -46,6 +46,10 @@ var en = Messages{
 	LabelCredit:        "Credit",
 	LabelImageSize:     "Size",
 	LabelDescription:   "Description",
+	LabelCaption:       "Caption",
+	LabelVerses:        "Verses",
+	LabelContext:       "In the text",
+	NoImages:           "no pictures",
 	ImageFallbackTitle: "Image %d",
 
 	FilesHeading:        "Files",

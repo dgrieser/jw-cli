@@ -46,6 +46,10 @@ var de = Messages{
 	LabelCredit:        "Bildnachweis",
 	LabelImageSize:     "Größe",
 	LabelDescription:   "Beschreibung",
+	LabelCaption:       "Bildunterschrift",
+	LabelVerses:        "Bibelstellen",
+	LabelContext:       "Im Text",
+	NoImages:           "keine Bilder",
 	ImageFallbackTitle: "Bild %d",
 
 	FilesHeading:        "Dateien",

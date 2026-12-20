@@ -93,6 +93,14 @@ type Messages struct {
 	LabelCredit      string
 	LabelImageSize   string
 	LabelDescription string
+	// LabelCaption, LabelVerses and LabelContext label what --image-meta
+	// adds: the caption where the title is something else, the verses a
+	// picture goes with, and the text it illustrates.
+	LabelCaption string
+	LabelVerses  string
+	LabelContext string
+	// NoImages says a document has no pictures.
+	NoImages string
 	// ImageFallbackTitle names an image that says nothing about itself and
 	// takes the result index, which is what jw show|download takes.
 	ImageFallbackTitle string
