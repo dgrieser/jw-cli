@@ -283,13 +283,13 @@ jw bible read -l de "Matthäus 24:14"         # localized book names
 jw bible read "Ge 1" --no-outlines           # without the book outline's headings
 jw bible notes John 3:16                     # study notes (nwtsty)
 jw bible xrefs John 3:16 -r                  # cross references + full text, each headed
-jw bible media John 3:16 --download          # verse images/clips w/ captions, credits
-jw bible media John 3:16 --download -q 240p  # a clip saves its whole video: in this quality
+jw bible media John 3:16                     # verse images/clips w/ captions, credits
+jw bible media John 3:16 --download-images -q 240p  # a clip saves its whole video: in this quality
 jw bible research John 3:16 -x               # research guide + excerpts (a failed one says why)
 jw bible intro Genesis                       # facts, noteworthy facts or transcript, video
 jw bible intro Mt --download -q 480p         # the introduction's video
 jw bible outline Genesis                     # outline of contents (overview for Mt-Acts)
-jw bible gallery Matthew                     # media gallery by chapter; --download pictures
+jw bible gallery Matthew                     # media gallery by chapter; --download-images
 jw bible content Genesis 3                   # what si, the highlights, the handbook, Insight say on it
 jw bible cited "Jer 31:15"                   # publications citing that verse
 jw bible cited "Mt 24:14" --include w,g      # only Watchtower and Awake!
@@ -305,39 +305,77 @@ jw bible books                               # book numbers/names
 jw article 1102025912                        # by MEPS document id (via wol)
 jw article https://wol.jw.org/en/wol/d/r1/lp-e/1102025912
 jw article <url> --refs                      # bible verses cited in the article
-jw article <url> --images                    # list images (then: jw download 2)
+jw article <url> --images                    # list its pictures (then: jw download 2)
+jw article <url> --image-meta                # ... with verses and the text they illustrate
 jw article <url> --download-images -d pics/
 ```
 
-### Image metadata
+### Pictures
 
-Both sites serve their illustrations with EXIF/IPTC stripped, so nothing about a
-picture is readable from the file itself. Everything that is known about one is
-written down in the page that references it, and that is what jw-cli collects
-with every image:
+Every command that shows something with pictures takes the same flags for
+them, in place of its usual output:
+
+| Flag | Meaning |
+|---|---|
+| `--images` | List the pictures, numbered: `jw show <n>` spells one out, `jw download <n>` saves it. |
+| `--image-meta` | List them with everything known about them (below). |
+| `--download-images` | Download all of them, with `-d, --dir` for the target; with `--image-meta`, their listing follows. |
+
+| Command | Pictures |
+|---|---|
+| `jw article`, `jw dailytext`, `jw meetings` (and its parts) | the document's illustrations |
+| `jw bible read <ref>`, `jw bible media <ref>` | the study bible's pictures and clips on the verses |
+| `jw bible gallery <book>` | the book's media gallery (it lists them without a flag) |
+| `jw media info <LANK>` | a video's or recording's pictures: the largest of each shape |
+| `jw show <n>` | those of an article, video or recording of the last listing |
+
+Both sites serve their pictures with EXIF/IPTC stripped, so nothing about one
+is readable from the file itself. Everything that is known about one is
+written down in the pages around it, and that is what jw-cli collects:
 
 - **caption** and **alt text** from the figure (jw.org keeps them in the
   `data-img-att-alt`/`figcaption` markup of a responsive image, wol on the
   `<img>` tag);
 - the **credit line** the sites print beside a picture (`.imgCredit`), e.g.
   `© www.BibleLandPictures.com/Alamy`;
-- the **pixel size**, where the markup states it.
+- the **pixel size**, where the markup states it;
+- the **verses** it goes with: a verse picture's own verse and those its
+  gallery page relates it to or its explanation cites; a document picture's,
+  those cited in its caption and in the text it illustrates;
+- the **text it illustrates**: the paragraph its caption points to ("See
+  paragraph 3", in any language, where the document numbers its paragraphs),
+  else the paragraphs before and after it; a verse picture's verse. A picture
+  that says nothing about itself is named by the start of it.
 
-A study-bible verse picture keeps its explanation and its credit on the gallery
-page its thumbnail links to, so `jw bible media` reads that page as well
-(cached) and lists the full-size rendition instead of the
-thumbnail. Failing to reach it costs the extra words, not the entry. A verse's
-clip is listed as the video it plays a stretch of: its poster is the picture,
-the video is what `--download` and `jw download` save.
+`--images` prints the caption, description, alt text, credit and size;
+`--image-meta` adds the caption where the title is something else, the verses
+and the start of the text it illustrates; `jw show <n>` prints all of it.
+
+A study-bible verse picture keeps its explanation, its credit and its related
+verses on the gallery page its thumbnail links to, so verse pictures and
+`jw bible gallery --image-meta` read that page as well (cached) and use the
+full-size rendition instead of the thumbnail. Failing to reach it costs the
+extra words, not the entry. A verse's clip is listed as the video it plays a
+stretch of: its poster is the picture, the video is what `--download-images`
+(in the quality `-q` names) and `jw download` save.
 
 The metadata is printed with `--no-urls` too: the flag hides where a picture is,
-not what it shows. `-o json` carries it as the `image` object of a result and on
-`images[]` of an article.
+not what it shows. `-o json` carries it as the `image` object of a result
+(`verses`, `context` among its fields) and on `images[]` of an article.
+With `--download-images`, each row names the file it was saved as (`file`,
+next to the listing that `-f` writes into the same folder, as `jw pictures`
+does), so a picture's metadata is found by its file and the other way round:
+
+```sh
+jq -r '.items[] | select(.file) | "\(.file)\t\(.image.caption // .title)"' metadata.json
+```
 
 ```sh
 jw article 1102025912 --images               # caption, alt text, credit, size
-jw bible media "Luke 2:7"                    # + the gallery explanation
-jw show 1                                    # the same for one listed image
+jw meetings weekend --image-meta             # + the verses and the paragraph each illustrates
+jw bible read "Luke 2" --image-meta          # the chapter's pictures, with their verses
+jw media info pub-jwb-144_1_VIDEO --images   # a program's thumbnails and covers
+jw show 1                                    # all of it for one listed picture
 ```
 
 ### Media (JW Broadcasting library)
@@ -446,6 +484,87 @@ jw download pub-jwbcov_201505_1_VIDEO -q 720p --subtitles
 jw download w --issue 202405 -F PDF
 ```
 
+### The Online Library's publications
+
+```sh
+jw library                                   # the categories: Bibles, Books, Watchtower, ...
+jw library all-publications/books            # the books
+jw library lff                               # a publication: its parts and articles
+jw library 3                                 # entry 3 of the last listing
+jw show 5                                    # read article 5
+jw show 5 --images                           # its pictures
+```
+
+`jw library` browses the publication tree of wol.jw.org, the same one the
+web server shows under `/pub`: categories lead to publications and issues,
+publications to their articles. A category or publication is opened by its
+path (the same in every language), its wol.jw.org address, or its number in
+the last listing; a publication whose contents wol splits over several pages
+lists those parts first.
+
+### Walking the trees from a script
+
+Every listing — `jw library`, `jw site`, `jw media browse`, `jw search`,
+`jw new`, ... — names on each row, in JSON output, the command that opens it
+(`command`): `jw library <path>` and `jw site <path>` for a row that leads
+further down, `jw media browse <key>` for a category, `jw media info <LANK>`
+for a video or recording, `jw article <docid|url>` for a document. `jw bible
+books` names `jw bible gallery <n>` for each book. A picture or file has none:
+`jw download <n>` saves it. The picture flags (`--images`, `--image-meta`,
+`--download-images`) can be added to any command that opens an article, a
+video or a gallery, and to `jw show <n>`:
+
+```sh
+# every picture of "Enjoy Life Forever!", with its metadata
+jw library lff -o json | jq -r '.items[] | select(.kind == "article") | .command' |
+  while read -r cmd; do eval "$cmd --download-images --image-meta -d pics/"; done
+```
+
+Use the `command` rather than `jw show <n>` in a script: listing a row's
+pictures is a listing of its own, which takes the place of the last one.
+
+### Every picture: `jw pictures`
+
+```sh
+jw pictures -l de -d bilder                  # bible, library and media, in German
+jw pictures media -n 20                      # try it: the first 20 items
+jw pictures library --refresh                # carry on, and look for what was added
+```
+
+`jw pictures [bible|library|media|site ...]` walks the trees the way the
+loop above does, following each row's `command`, and downloads the pictures
+of every article, video and gallery into a folder of its own, named after
+the tree (`media/Videokategorien/JW Broadcasting/Monatliche
+Sendungen/pub-jwb-143_1_VIDEO`), with the `metadata.json` that
+`--image-meta` lists. Without a part, `bible`, `library` and `media` are
+walked; `site` is left out, jw.org's bot protection turning most of it away.
+
+| Part | From | To |
+|---|---|---|
+| `bible` | `jw bible books` | `jw bible gallery <n>` |
+| `library` | `jw library` | `jw article <docid>` |
+| `media` | `jw media browse` | `jw media info <LANK>` |
+| `site` | `jw site` | `jw article <url>` |
+
+It can be stopped at any time (Ctrl-C) and carries on where it stopped when
+run again into the same folder (`-d`, default `pictures`). What is finished
+is noted in `.done` there as soon as it is: each item, with pictures or
+none, and each listing whose items are all finished, so the next run
+neither downloads nor lists them again. An item stopped halfway is done
+again, its pictures downloaded anew. `--refresh` lists finished
+listings again, for what was added since; finished items stay skipped.
+On a terminal a status line at the bottom shows the progress: the time,
+the items finished with and without pictures, the pictures saved, the
+items an earlier run finished, the speed and where in the trees the walk
+is, the folders it saves scrolling above it. Off a terminal (a log, a
+service), the same line is written once a minute.
+`-n` ends the run after that many items, `--workers` (4) is how many are
+downloaded at once.
+
+Each step runs as the command would on its own: with `--server` (or
+`$JW_SERVER`) on that jw serve, the pictures downloaded here. The steps'
+listings do not replace your last one.
+
 ### jw.org's own pages
 
 ```sh
@@ -470,8 +589,8 @@ capitals gets one on each word ("Medizinische Datenbank"), and "jw" is
 written JW.
 
 Together the three trees reach the content of both sites: the publication
-tree of the web server (`/pub`, wol's library: every publication of the JW
-Library catalog), the media tree (`jw media browse`: every medium of the
+tree (`jw library`, and `/pub` on the web server: wol's library, every
+publication of the JW Library catalog), the media tree (`jw media browse`: every medium of the
 JW Library media catalog), and the site tree (`jw site`: every page of
 jw.org's sitemap). The Bible is read from wol's bibles (`jw bible`).
 
@@ -507,8 +626,7 @@ the two meeting parts — takes the same flags for what to do with it:
 | Flag | Meaning |
 |---|---|
 | `--refs` | List the bible verses the document cites, each linked to the verse. |
-| `--images` | List its illustrations with everything the page says about them — caption, alt text, credit line, pixel size — downloadable by index. |
-| `--download-images` | Download all of them, with `-d, --dir` for the target. |
+| `--images`, `--image-meta`, `--download-images` | List, describe or download its pictures (see [Pictures](#pictures)). |
 | `--unfold N` | Print the text behind every citation, following references `N` levels deep. Verses also bring their study material. |
 
 ```sh
@@ -1319,8 +1437,8 @@ Every endpoint below needs an [API key](#api-keys) (`Authorization: Bearer
 | `GET /api/v1/media/items/{lank}` | — | `jw media info` |
 | `GET /api/v1/media/items/{lank}/text` | — | `jw media text` (`404` for an item without words) |
 | `GET /api/v1/pub` | `pub` or `docid`*, `issue`, `booknum`, `track`, `fileformat`, `allLangs=true` | `jw pub` |
-| `GET /api/v1/pub/library[/{path}]` | — | — (wol `/library/`: the categories, or the category, year or issue at the English `path`) |
-| `GET /api/v1/pub/publication/{path}` | — | — (wol `/publication/`: a publication's table of contents; `404` for one wol does not have) |
+| `GET /api/v1/pub/library[/{path}]` | — | `jw library` (wol `/library/`: the categories, or the category, year or issue at the English `path`) |
+| `GET /api/v1/pub/publication/{path}` | — | `jw library <path>` (wol `/publication/`: a publication's table of contents; `404` for one wol does not have) |
 | `GET /api/v1/pub/site[/{path}]` | — | `jw site` (jw.org's sitemap as a tree: a page with its sections and pages; `404` for a path the site has not) |
 | `GET /api/v1/glossary` | — | — (the words the glossaries of the language explain: `books` (the study bible's glossary, Insight, the Research Guide, as the library titles them), `terms` (`t` the word, `b` its book, `d` the document explaining it, `n` the entry's title when it is more than the word), `docURL` (a document's address without its docid), how words are matched (`caseSensitive`, `suffixes`), and `common`, the docids of the entries left out as words of every day. Read off the tables of contents once a week, like `/bible/reading`; `partial` when some of them could not be read. A language not in `--glossary-langs` has no terms) |
 | `GET /api/v1/dailytext` | `date`, `format`, `unfold`, `force=1`, `urls=0` | `jw dailytext` |

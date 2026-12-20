@@ -2,7 +2,10 @@
 // consumed by the CLI/TUI layers. It must not depend on any api package.
 package model
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // Language describes one content language, bridging the two code systems the
 // sites use: JW/MEPS symbols ("E", "X") in API parameters and BCP-47 locales
@@ -54,6 +57,14 @@ type Result struct {
 	// rights line, pixel size. Printed even under --no-urls.
 	Image *ImageMeta `json:"image,omitempty"`
 	Pub   *PubKey    `json:"pub,omitempty"`
+	// Command is the jw command line that opens the row ("jw article
+	// 1102021201", "jw library all-publications/books"), for scripts that
+	// walk a listing; the picture flags (--images, ...) can be added to it.
+	Command string `json:"command,omitempty"`
+	// File is the name the row's file was saved under, when the command
+	// that lists it downloaded it (--download-images): next to the listing
+	// written with -f into the same folder.
+	File string `json:"file,omitempty"`
 }
 
 // SearchPage is one page of search or browse results.
@@ -437,6 +448,13 @@ type MediaAsset struct {
 	SourceURL    string `json:"sourceUrl,omitempty"`   // page carrying the metadata (wol gallery item)
 	FinderLink   string `json:"finderLink,omitempty"`  // jw.org finder deep link (videos w/ timestamps)
 	VideoSource  string `json:"videoSource,omitempty"` // wol video link of a gallery video (see wol.Client.Video)
+	// Verses are the bible verses the picture goes with: the verse it is
+	// attached to, else the citations of its caption and of the text it
+	// illustrates.
+	Verses []string `json:"verses,omitempty"`
+	// Context is the text the picture illustrates: the paragraph its caption
+	// points to ("See paragraph 3"), else the paragraphs around it.
+	Context string `json:"context,omitempty"`
 }
 
 // Meta condenses the asset's metadata into the record a listing row carries.
@@ -444,8 +462,9 @@ func (m MediaAsset) Meta() *ImageMeta {
 	im := ImageMeta{
 		Caption: m.Caption, Alt: m.Alt, Credit: m.Credit,
 		Description: m.Description, Width: m.Width, Height: m.Height,
+		Verses: m.Verses, Context: m.Context,
 	}
-	if im == (ImageMeta{}) {
+	if im.empty() {
 		return nil
 	}
 	return &im
@@ -461,18 +480,35 @@ type ImageMeta struct {
 	Description string `json:"description,omitempty"`
 	Width       int    `json:"width,omitempty"`
 	Height      int    `json:"height,omitempty"`
+	// Verses and Context are the bible verses the picture goes with and the
+	// text it illustrates (see MediaAsset).
+	Verses  []string `json:"verses,omitempty"`
+	Context string   `json:"context,omitempty"`
 }
 
+func (m ImageMeta) empty() bool {
+	return m.Caption == "" && m.Alt == "" && m.Credit == "" && m.Description == "" &&
+		m.Width == 0 && m.Height == 0 && len(m.Verses) == 0 && m.Context == ""
+}
+
+// labelMax is how much of the text around a picture names it, for one that
+// says nothing about itself.
+const labelMax = 80
+
 // Label is the best one-line name for the image: the caption, else the alt
-// text, else the rights line. Empty when the image says nothing about itself,
-// in which case a listing falls back to its index.
+// text, else the rights line, else the start of the text it illustrates.
+// Empty when nothing is known, in which case a listing falls back to its
+// index.
 func (m ImageMeta) Label() string {
 	for _, s := range []string{m.Caption, m.Alt, m.Credit} {
 		if s != "" {
 			return s
 		}
 	}
-	return ""
+	if r := []rune(m.Context); len(r) > labelMax {
+		return strings.TrimSpace(string(r[:labelMax])) + "…"
+	}
+	return m.Context
 }
 
 // ResearchItem is one research-guide reference on a verse: a link to a

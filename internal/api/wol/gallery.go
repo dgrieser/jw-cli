@@ -3,10 +3,12 @@ package wol
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/PuerkitoBio/goquery"
 
+	"github.com/dgrieser/jw-cli/internal/htmlx"
 	"github.com/dgrieser/jw-cli/internal/httpx"
 	"github.com/dgrieser/jw-cli/internal/model"
 )
@@ -24,6 +26,8 @@ const (
 	// the caption wrapper also holds the credit and the related-scripture list;
 	// the description is the div that is neither
 	selGalleryNonCaption = selGalleryCredit + ", .relatedScriptures"
+	// the verses the page relates the picture to
+	selRelatedScriptures = ".relatedScriptures .citations a"
 )
 
 // GalleryItem fetches the metadata of one study-bible media item from its
@@ -40,7 +44,7 @@ func (c *Client) GalleryItem(ctx context.Context, itemURL string) (model.MediaAs
 	if i := strings.IndexByte(fetchURL, '#'); i >= 0 {
 		fetchURL = fetchURL[:i]
 	}
-	asset, err := httpx.Memo(ctx, c.cache, "gallery3-"+fetchURL, func(ctx context.Context) (model.MediaAsset, error) {
+	asset, err := httpx.Memo(ctx, c.cache, "gallery4-"+fetchURL, func(ctx context.Context) (model.MediaAsset, error) {
 		doc, err := c.hc.GetHTML(ctx, fetchURL)
 		if err != nil {
 			return model.MediaAsset{}, err
@@ -78,16 +82,32 @@ func parseGalleryItem(sel *goquery.Selection, base string) (model.MediaAsset, er
 	}
 	wrapper := item.Find(selGalleryCaption).First()
 	asset.Credit = cleanSpace(wrapper.Find(selGalleryCredit).First().Text())
+	var description *goquery.Selection
 	wrapper.Children().EachWithBreak(func(_ int, div *goquery.Selection) bool {
 		if div.Is(selGalleryNonCaption) {
 			return true
 		}
 		if txt := cleanSpace(div.Text()); txt != "" {
 			asset.Description = txt
+			description = div
 			return false
 		}
 		return true
 	})
+	// the verses the picture goes with: the ones the page relates it to, then
+	// the ones its description cites
+	item.Find(selRelatedScriptures).Each(func(_ int, a *goquery.Selection) {
+		if v := strings.TrimRight(cleanSpace(a.Text()), ",;"); v != "" && !slices.Contains(asset.Verses, v) {
+			asset.Verses = append(asset.Verses, v)
+		}
+	})
+	if description != nil {
+		for _, r := range htmlx.ScriptureRefs(description, base) {
+			if !slices.Contains(asset.Verses, r.Text) {
+				asset.Verses = append(asset.Verses, r.Text)
+			}
+		}
+	}
 	if asset.URL == "" && asset.Caption == "" && asset.Description == "" {
 		return model.MediaAsset{}, fmt.Errorf("gallery item carries no image and no caption")
 	}

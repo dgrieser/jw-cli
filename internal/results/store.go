@@ -31,6 +31,10 @@ type ResultSet struct {
 	// Notes say what the listing could not include — a lookup that failed —
 	// so a partial answer says it is partial. Already in the user's language.
 	Notes []string `json:"notes,omitempty"`
+
+	// Detail prints everything known about each row's picture (--image-meta)
+	// rather than the few lines a listing shows.
+	Detail bool `json:"detail,omitempty"`
 }
 
 // Save numbers and stamps the result set, then writes it into dir (the app

@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"html"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
@@ -18,11 +19,19 @@ import (
 // writeListing prints a numbered result list (or JSON with -o json) and saves
 // it to the results cache so `jw show|open|download <index>` can act on it.
 func writeListing(a *app.App, rs results.ResultSet, header string) error {
+	withCommands(&rs)
 	// a listing is laid out for the reader's terminal and kept as the
 	// reader's last one: for a command run on jw serve, both on the client
 	if a.Capture != nil {
 		a.Capture.Add(remote.Event{Kind: remote.KindListing, Listing: &rs, Header: header})
 		return nil
+	}
+	// what this command downloaded is named on its row: on the client, where
+	// the files are, for a command run on jw serve
+	for i, r := range rs.Items {
+		if path, ok := a.Downloaded(r.FileURL); ok && r.FileURL != "" {
+			rs.Items[i].File = filepath.Base(path)
+		}
 	}
 	// Save numbers and stamps rs itself, so what is printed is what was saved
 	if err := saveListing(a, &rs); err != nil {
@@ -40,6 +49,7 @@ func writeListing(a *app.App, rs results.ResultSet, header string) error {
 		b.WriteString(header + "\n\n")
 	}
 	style := listStyleFor(a)
+	style.detail = rs.Detail
 	for _, r := range rs.Items {
 		b.WriteString(formatResult(r, style))
 	}
@@ -144,6 +154,12 @@ type listStyle struct {
 	// block renders a result's excerpt — the passage of the document it was
 	// found in — as paragraphs. Nil leaves excerpts out.
 	block func(html string) string
+	// detail prints everything known about a picture (--image-meta): its
+	// caption, the verses it goes with and the text it illustrates too.
+	detail bool
+	// wholeContext prints the whole text a picture illustrates (jw show),
+	// not the start of it.
+	wholeContext bool
 }
 
 func listStyleFor(a *app.App) listStyle {
@@ -286,20 +302,38 @@ func (s listStyle) imageMetaLines(r model.Result) []string {
 		}
 		out = append(out, s.text.Accent(label)+": "+render.Inline(value, s.inline))
 	}
+	if s.detail {
+		add(s.txt.LabelCaption, im.Caption)
+	}
 	add(s.txt.LabelDescription, im.Description)
 	add(s.txt.LabelAltText, im.Alt)
 	add(s.txt.LabelCredit, im.Credit)
 	if size := imageSize(im); size != "" {
 		out = append(out, s.text.Accent(s.txt.LabelImageSize)+": "+size)
 	}
+	if s.detail {
+		if len(im.Verses) > 0 {
+			add(s.txt.LabelVerses, strings.Join(im.Verses, "; "))
+		}
+		// a listing prints the start of it, jw show all of it
+		ctx := im.Context
+		if !s.wholeContext {
+			ctx = render.Truncate(ctx, contextMax)
+		}
+		add(s.txt.LabelContext, ctx)
+	}
 	return out
 }
+
+// contextMax is how much of the text a picture illustrates its listing
+// prints; -o json and jw show have it all.
+const contextMax = 400
 
 // imageDetailLines spells one image out for `jw show <n>` and the TUI detail
 // pane: the title the listing showed, then every metadata line it printed
 // underneath. Independent of --no-urls — the caller adds the URL, or does not.
 func imageDetailLines(r model.Result, txt *i18n.Messages) []string {
-	style := listStyle{txt: txt}
+	style := listStyle{txt: txt, detail: true, wholeContext: true}
 	title := r.Title
 	if title == "" && r.Kind == "image" {
 		title = style.imageFallbackTitle(r.Index)

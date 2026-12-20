@@ -5,6 +5,7 @@ package htmlx
 import (
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -29,6 +30,7 @@ const cardThumbnail = ".cardThumbnail"
 // EXIF/IPTC stripped, so nothing about a picture is readable from the file.
 func Images(sel *goquery.Selection, base string) []model.MediaAsset {
 	var out []model.MediaAsset
+	var nodes []*goquery.Selection // the element of each image, for its context
 	seen := map[string]bool{}
 	add := func(s *goquery.Selection, src, alt string) {
 		src = absolutize(src, base)
@@ -37,6 +39,7 @@ func Images(sel *goquery.Selection, base string) []model.MediaAsset {
 		}
 		seen[src] = true
 		w, h := dimensionsOf(s)
+		nodes = append(nodes, s)
 		out = append(out, model.MediaAsset{
 			URL:     src,
 			Alt:     clean(alt),
@@ -78,7 +81,114 @@ func Images(sel *goquery.Selection, base string) []model.MediaAsset {
 		alt, _ := s.Attr("alt")
 		add(s, src, alt)
 	})
+	withContext(sel, base, out, nodes)
 	return out
+}
+
+// VerseText is what a verse of wol's bible says, as plain text: without its
+// number (the chapter's, on a chapter's first verse) and the markers of its cross-references and footnotes.
+func VerseText(verseHTML string) string {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(verseHTML))
+	if err != nil {
+		return ""
+	}
+	doc.Find("a.vl, a.cl, a.b, a.fn, sup").Remove()
+	return clean(doc.Text())
+}
+
+// paragraphText is what a paragraph says, without the number it carries and
+// the markers of its footnotes.
+func paragraphText(p *goquery.Selection) string {
+	p = p.Clone()
+	p.Find(".parNum, a.fn, .pageNum").Remove()
+	return clean(p.Text())
+}
+
+// selParagraph is the text a picture can illustrate: the paragraphs of the
+// document, not those of a caption.
+const selParagraph = "p"
+
+// paragraphRef matches the paragraph a caption points to at its end: "(See
+// paragraph 3)", "(Siehe Absatz 3)", "(See paragraphs 3-4)" — the first
+// number of the last bracket, whatever the language words it.
+var paragraphRef = regexp.MustCompile(`\((?:[^()\d]*?)(\d+)[^()]*\)\s*$`)
+
+// withContext fills in the text each image illustrates and the verses it
+// goes with: the paragraph its caption points to where the document numbers
+// its paragraphs, else the paragraph before and the one after it; the
+// verses are those cited in its figure and in that text.
+func withContext(sel *goquery.Selection, base string, images []model.MediaAsset, nodes []*goquery.Selection) {
+	if len(images) == 0 {
+		return
+	}
+	// the paragraphs and the pictures in document order, so a picture's
+	// neighbours are the paragraphs listed around it
+	type para struct{ sel *goquery.Selection }
+	var order []any // *goquery.Selection of a picture, or para
+	at := map[*goquery.Selection]int{}
+	isNode := map[any]int{}
+	for i, n := range nodes {
+		isNode[n.Get(0)] = i
+	}
+	numbered := map[string]*goquery.Selection{}
+	sel.Find(selParagraph + ", img, span.jsRespImg").Each(func(_ int, s *goquery.Selection) {
+		if i, ok := isNode[s.Get(0)]; ok {
+			at[nodes[i]] = len(order)
+			order = append(order, nodes[i])
+			return
+		}
+		if !s.Is(selParagraph) || s.Closest("figure, figcaption, .caption, .pictureContainer, "+cardThumbnail).Length() > 0 {
+			return
+		}
+		if paragraphText(s) == "" {
+			return
+		}
+		if n, ok := s.Find(".parNum[data-pnum]").First().Attr("data-pnum"); ok {
+			numbered[n] = s
+		}
+		order = append(order, para{s})
+	})
+	for i := range images {
+		img := &images[i]
+		node := nodes[i]
+		var paras []*goquery.Selection
+		if m := paragraphRef.FindStringSubmatch(img.Caption); m != nil && numbered[m[1]] != nil {
+			paras = []*goquery.Selection{numbered[m[1]]}
+		} else if pos, ok := at[node]; ok {
+			for j := pos - 1; j >= 0; j-- {
+				if p, ok := order[j].(para); ok {
+					paras = append(paras, p.sel)
+					break
+				}
+			}
+			for j := pos + 1; j < len(order); j++ {
+				if p, ok := order[j].(para); ok {
+					paras = append(paras, p.sel)
+					break
+				}
+			}
+		}
+		var texts []string
+		for _, p := range paras {
+			texts = append(texts, paragraphText(p))
+		}
+		img.Context = strings.Join(texts, " … ")
+		var verses []string
+		addRefs := func(s *goquery.Selection) {
+			for _, r := range ScriptureRefs(s, base) {
+				if !slices.Contains(verses, r.Text) {
+					verses = append(verses, r.Text)
+				}
+			}
+		}
+		if fig := node.Closest("figure"); fig.Length() > 0 {
+			addRefs(fig)
+		}
+		for _, p := range paras {
+			addRefs(p)
+		}
+		img.Verses = verses
+	}
 }
 
 func captionFor(s *goquery.Selection) string {

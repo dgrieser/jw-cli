@@ -94,6 +94,8 @@ videos, audio, and publications (PDF, EPUB, ...).`,
 		newMeetingsCmd(a),
 		newNewCmd(a),
 		takesListing(newSiteCmd(a)),
+		takesListing(newLibraryCmd(a)),
+		runHere(newPicturesCmd(a)),
 		runHere(newServeCmd(a)),
 		runHere(newProxyCmd(a)),
 	)

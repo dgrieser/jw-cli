@@ -277,3 +277,21 @@ func cardLink(href, base string) LibraryCard {
 	}
 	return card
 }
+
+// ParseLibraryURL reads a wol address of the publication tree: its kind
+// (LibraryKind or PublicationKind) and its path, unescaped, in the address's
+// own language. ok is false for any other address.
+func ParseLibraryURL(u string) (kind, path string, ok bool) {
+	m := libraryHref.FindStringSubmatch(u)
+	if m == nil || (m[1] != "library" && m[1] != "publication") {
+		return "", "", false
+	}
+	path = strings.Trim(m[2], "/")
+	if p, err := url.PathUnescape(path); err == nil {
+		path = p
+	}
+	if m[1] == "library" {
+		return LibraryKind, path, true
+	}
+	return PublicationKind, path, true
+}

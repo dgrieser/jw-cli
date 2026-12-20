@@ -129,7 +129,7 @@ func TestReadPassagesClampsRangeEnd(t *testing.T) {
 // stays a picture.
 func TestBibleMediaClip(t *testing.T) {
 	s := bibleUpstream(t)
-	items, err := s.BibleMedia(context.Background(), english, "Joh 3:16-17", false)
+	items, err := s.BibleMedia(context.Background(), english, "Joh 3:16-17", true)
 	if err != nil {
 		t.Fatal(err)
 	}

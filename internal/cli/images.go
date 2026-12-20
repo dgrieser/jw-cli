@@ -1,0 +1,68 @@
+package cli
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/spf13/cobra"
+
+	"github.com/dgrieser/jw-cli/internal/app"
+	"github.com/dgrieser/jw-cli/internal/model"
+	"github.com/dgrieser/jw-cli/internal/results"
+)
+
+// imageFlags are the flags every command that shows something with pictures
+// binds alike — a document, the daily text, the meeting material, a passage
+// of the bible, a verse's media, a book's gallery, a video: list the
+// pictures, list them with everything known about them, download them.
+type imageFlags struct {
+	list     bool   // --images
+	meta     bool   // --image-meta
+	download bool   // --download-images
+	dir      string // -d, --dir
+}
+
+// bind registers the flags on cmd. what names the pictures in the help
+// ("the document", "the verses").
+func (f *imageFlags) bind(cmd *cobra.Command, what string) {
+	fl := cmd.Flags()
+	fl.BoolVar(&f.list, "images", false, "list the pictures of "+what+" (jw show|download <n> takes one)")
+	fl.BoolVar(&f.meta, "image-meta", false, "list the pictures of "+what+" with everything known about them: caption, description, alt text, credit, size, the verses they go with and the text they illustrate")
+	fl.BoolVar(&f.download, "download-images", false, "download the pictures of "+what)
+	fl.StringVarP(&f.dir, "dir", "d", "", "download directory (default current directory)")
+}
+
+// wanted reports whether a flag asks for the pictures rather than the
+// command's usual output.
+func (f *imageFlags) wanted() bool { return f.list || f.meta || f.download }
+
+// write lists the pictures, or downloads them; downloaded with --image-meta,
+// the listing with their metadata follows. kind and query name the listing
+// for jw show|download, header heads it.
+func (f *imageFlags) write(ctx context.Context, a *app.App, pictures []model.Result, kind, query, header string) error {
+	if f.download {
+		var files []model.Result
+		for _, p := range pictures {
+			if p.FileURL != "" {
+				files = append(files, p)
+			}
+		}
+		if len(files) == 0 {
+			return noPicturesError{fmt.Sprintf("%s: %s", header, a.Text().NoImages)}
+		}
+		if err := downloadAll(ctx, a, files, f.dir); err != nil {
+			return err
+		}
+		if !f.meta {
+			return nil
+		}
+	}
+	rs := results.ResultSet{Kind: kind, Query: query, Items: pictures, Detail: f.meta}
+	return writeListing(a, rs, header)
+}
+
+// noPicturesError is what --download-images answers for something without
+// pictures to download.
+type noPicturesError struct{ msg string }
+
+func (e noPicturesError) Error() string { return e.msg }

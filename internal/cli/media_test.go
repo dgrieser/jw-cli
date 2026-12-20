@@ -37,6 +37,7 @@ func mediaMux(t *testing.T) *http.ServeMux {
 			"languageAgnosticNaturalKey": "pub-abc_1_VIDEO", "type": "video",
 			"title": "A New Video", "description": "About something.",
 			"durationFormattedMinSec": "5:00", "availableLanguages": ["E","X"],
+			"images": {"wss": {"sm": "https://cdn.example/w_sm.jpg", "lg": "https://cdn.example/w_lg.jpg"}, "sqr": {"md": "https://cdn.example/s_md.jpg"}},
 			"files": [
 				{"progressiveDownloadURL": "http://%[1]s/files/v_r240P.mp4", "label": "240p", "frameHeight": 240, "mimetype": "video/mp4", "filesize": 5},
 				{"progressiveDownloadURL": "http://%[1]s/files/v_r720P.mp4", "label": "720p", "frameHeight": 720, "mimetype": "video/mp4", "filesize": 5}
@@ -314,5 +315,22 @@ func TestMediaText(t *testing.T) {
 	out, err = runCmd(t, textMux(t), "media", "text", "pub-abc_1_VIDEO", "-l", "en")
 	if err == nil || !strings.Contains(err.Error(), "No lyrics, text or subtitles found for pub-abc_1_VIDEO") {
 		t.Errorf("expected nothing found, got %v:\n%s", err, out)
+	}
+}
+
+// jw media info --images lists a video's pictures, the largest of each
+// shape, which jw download <n> saves.
+func TestMediaInfoImages(t *testing.T) {
+	out, err := runCmd(t, mediaMux(t), "media", "info", "pub-abc_1_VIDEO", "-l", "en", "--image-meta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"w_lg.jpg", "s_md.jpg", "Description: About something."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "w_sm.jpg") || strings.Contains(out, "v_r720P.mp4") {
+		t.Errorf("a smaller picture or the video listed:\n%s", out)
 	}
 }

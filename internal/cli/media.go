@@ -160,6 +160,7 @@ func argOrEmpty(args []string) string {
 }
 
 func newMediaInfoCmd(a *app.App) *cobra.Command {
+	var images imageFlags
 	cmd := &cobra.Command{
 		Use:   "info <LANK>",
 		Short: "Show details and downloadable files of a media item",
@@ -170,7 +171,8 @@ pub-jwbcov_201505_1_VIDEO and is shown with every video and audio row of
 
 Examples:
   jw media info pub-jwbcov_201505_1_VIDEO
-  jw media info pub-jwbcov_201505_1_VIDEO && jw download 1`,
+  jw media info pub-jwbcov_201505_1_VIDEO && jw download 1
+  jw media info pub-jwbcov_201505_1_VIDEO --images    its thumbnails and covers`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			lng, err := a.Lang(cmd.Context())
@@ -181,9 +183,13 @@ Examples:
 			if err != nil {
 				return err
 			}
+			if images.wanted() {
+				return images.write(cmd.Context(), a, service.MediaPictures(item), "media-images", item.LANK, item.Title)
+			}
 			return writeMediaInfo(a, item)
 		},
 	}
+	images.bind(cmd, "the media item (its thumbnails and covers)")
 	return cmd
 }
 
