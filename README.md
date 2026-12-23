@@ -540,6 +540,8 @@ the tree (`media/Videokategorien/JW Broadcasting/Monatliche
 Sendungen/pub-jwb-143_1_VIDEO`), with the `metadata.json` that
 `--image-meta` lists. Without a part, `bible`, `library` and `media` are
 walked; `site` is left out, jw.org's bot protection turning most of it away.
+Only pictures are downloaded: of a video its thumbnails and covers, not the
+video (`jw download <LANK>` saves that).
 
 | Part | From | To |
 |---|---|---|
@@ -563,7 +565,8 @@ listed. Each line is written as soon as it is so, so a run can be stopped
   the walk has passed is found by the next walk. `--refresh` starts over at
   once; with short runs, not every time, or they never get to the end.)
 - A bible book's gallery is checked in every walk too, and only its new
-  pictures, and their pages, are downloaded.
+  pictures, and their pages, are downloaded. One the site has taken off keeps
+  its file and its metadata, marked with `removedSince`: when that was noticed.
 - One picture that fails does not keep the others of its item back, and only
   it is asked for again.
 - The folder holds one language, and remembers which: later runs need no `-l`.

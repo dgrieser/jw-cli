@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/dgrieser/jw-cli/internal/httpx"
+	"github.com/dgrieser/jw-cli/internal/model"
+	"github.com/dgrieser/jw-cli/internal/results"
 )
 
 // Nobody waits half an hour on a test.
@@ -488,6 +491,45 @@ func TestPicturesGallery(t *testing.T) {
 	}
 	if n := hits["/de/wol/gallery/r10/lp-x/nwtsty/40/501"]; n != 1 {
 		t.Errorf("a picture's page was read %d times", n)
+	}
+
+	// one taken off the site keeps its file and what was known about it,
+	// marked since when; back on the site, it is a picture like any other
+	rows := func() map[string]model.Result {
+		t.Helper()
+		var rs results.ResultSet
+		b, err := os.ReadFile(filepath.Join(folders[0], "metadata.json"))
+		if err != nil || json.Unmarshal(b, &rs) != nil {
+			t.Fatalf("metadata: %v\n%s", err, b)
+		}
+		byFile := map[string]model.Result{}
+		for _, r := range rs.Items {
+			byFile[r.File] = r
+		}
+		if len(rs.Items) != 2 || len(byFile) != 2 {
+			t.Fatalf("rows %+v", rs.Items)
+		}
+		return byFile
+	}
+	list := func(ids ...string) {
+		mu.Lock()
+		defer mu.Unlock()
+		tiles = ids
+	}
+	list("502")
+	run()
+	gone := rows()["501.jpg"]
+	if gone.RemovedSince == "" || gone.Image == nil || gone.Image.Description != "All about 501" || rows()["502.jpg"].RemovedSince != "" {
+		t.Errorf("rows %+v", rows())
+	}
+	run()
+	if again := rows()["501.jpg"]; again.RemovedSince != gone.RemovedSince {
+		t.Errorf("removed since %s, then since %s", gone.RemovedSince, again.RemovedSince)
+	}
+	list("501", "502")
+	run()
+	if back := rows()["501.jpg"]; back.RemovedSince != "" || hits["/img/501.jpg"] != 1 {
+		t.Errorf("back on the site: %+v, downloaded %d times", back, hits["/img/501.jpg"])
 	}
 }
 

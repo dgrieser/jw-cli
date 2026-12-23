@@ -660,7 +660,7 @@ func (w *pictureWalk) item(it pictureItem) {
 		return
 	}
 	if _, serr := os.Stat(meta); serr == nil {
-		if rerr := os.Rename(meta, filepath.Join(folder, metadataFile)); rerr != nil {
+		if rerr := replaceMetadata(filepath.Join(folder, metadataFile), meta, err == nil, time.Now()); rerr != nil {
 			err = errors.Join(err, rerr)
 		}
 	}
@@ -693,6 +693,49 @@ func (w *pictureWalk) item(it pictureItem) {
 	default:
 		fail(err, isGone(err))
 	}
+}
+
+// replaceMetadata puts the metadata at next in the place of that at path,
+// along with the rows of pictures saved before that are not listed any more:
+// the files are still there, and so is what was known about them. Where all
+// of the item was read, those are marked as removed.
+func replaceMetadata(path, next string, whole bool, now time.Time) error {
+	var old, rs results.ResultSet
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &old) != nil {
+		return os.Rename(next, path) // the first, or none that can be read
+	}
+	if b, err = os.ReadFile(next); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, &rs); err != nil {
+		return err
+	}
+	listed := map[string]bool{}
+	for _, r := range rs.Items {
+		listed[r.FileURL] = true
+	}
+	kept := false
+	for _, r := range old.Items {
+		if r.File == "" || listed[r.FileURL] {
+			continue
+		}
+		if whole && r.RemovedSince == "" {
+			r.RemovedSince = now.UTC().Format(time.RFC3339)
+		}
+		r.Index = len(rs.Items) + 1
+		rs.Items = append(rs.Items, r)
+		kept = true
+	}
+	if kept {
+		if b, err = json.MarshalIndent(rs, "", "  "); err != nil {
+			return err
+		}
+		if err := os.WriteFile(next, append(b, '\n'), 0o644); err != nil {
+			return err
+		}
+	}
+	return os.Rename(next, path)
 }
 
 // picturesHere are the pictures of an item that are in its folder, by URL

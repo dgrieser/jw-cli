@@ -65,6 +65,9 @@ type Result struct {
 	// that lists it downloaded it (--download-images): next to the listing
 	// written with -f into the same folder.
 	File string `json:"file,omitempty"`
+	// RemovedSince is when jw pictures first found a picture it has saved no
+	// longer listed on the site, RFC 3339; the row is as it last was.
+	RemovedSince string `json:"removedSince,omitempty"`
 }
 
 // SearchPage is one page of search or browse results.
