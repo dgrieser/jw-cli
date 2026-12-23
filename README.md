@@ -355,7 +355,8 @@ A study-bible verse picture keeps its explanation, its credit and its related
 verses on the gallery page its thumbnail links to, so verse pictures and
 `jw bible gallery --image-meta` read that page as well (cached) and use the
 full-size rendition instead of the thumbnail. Failing to reach it costs the
-extra words, not the entry. A verse's clip is listed as the video it plays a
+extra words, not the entry; `jw bible gallery` says so, and fails after
+downloading, so that it can be run again. A verse's clip is listed as the video it plays a
 stretch of: its poster is the picture, the video is what `--download-images`
 (in the quality `-q` names) and `jw download` save.
 
@@ -528,7 +529,8 @@ pictures is a listing of its own, which takes the place of the last one.
 ```sh
 jw pictures -l de -d bilder                  # bible, library and media, in German
 jw pictures media -n 20                      # try it: the first 20 items
-jw pictures library --refresh                # carry on, and look for what was added
+jw pictures -d bilder --for 3600             # carry on for an hour (or 90m, 1h30m)
+jw pictures -d bilder --until 06:00          # ... or until six in the morning
 ```
 
 `jw pictures [bible|library|media|site ...]` walks the trees the way the
@@ -546,18 +548,56 @@ walked; `site` is left out, jw.org's bot protection turning most of it away.
 | `media` | `jw media browse` | `jw media info <LANK>` |
 | `site` | `jw site` | `jw article <url>` |
 
-It can be stopped at any time (Ctrl-C) and carries on where it stopped when
-run again into the same folder (`-d`, default `pictures`). What is finished
-is noted in `.done` there as soon as it is: each item, with pictures or
-none, and each listing whose items are all finished, so the next run
-neither downloads nor lists them again. An item stopped halfway is done
-again, its pictures downloaded anew. `--refresh` lists finished
-listings again, for what was added since; finished items stay skipped.
+**It remembers.** Run it into the same folder (`-d`, default `pictures`) again
+and again: the folder's journal, `.jw-pictures.jsonl`, keeps for good every
+item that is done, every picture by its address, and what every listing
+listed. Each line is written as soon as it is so, so a run can be stopped
+(Ctrl-C) or killed at any time.
+
+- An article or a video that is done is never asked for again, not even when
+  its files were moved away. The page its pictures are from is kept next to
+  them (`pages/`, gzipped; not with `--server`, which reads the pages there).
+- A walk goes from the first listing to the last, over as many runs as it
+  takes. The run after its end starts the next walk, which checks every
+  listing for what was added and downloads that. (What was added to a listing
+  the walk has passed is found by the next walk. `--refresh` starts over at
+  once; with short runs, not every time, or they never get to the end.)
+- A bible book's gallery is checked in every walk too, and only its new
+  pictures, and their pages, are downloaded.
+- One picture that fails does not keep the others of its item back, and only
+  it is asked for again.
+- The folder holds one language, and remembers which: later runs need no `-l`.
+- A `.done` file of an earlier version is taken over.
+
+**It takes its time.** Each host is asked `--rate` (5) times a second at most.
+One that says it is busy (429, 503, a bot protection's page) or fails three
+times in a row is left alone — for 30 seconds, then longer, up to half an
+hour, or for as long as its `Retry-After` says — then tried with a single
+request, and asked more slowly until it has answered well for a while. A
+request is asked up to 5 times, up to 10 while the host is busy; what fails
+all the same is tried once more at the end of the run and by the next runs,
+less and less often. A page sent in place of a picture is never saved as one.
+
+**It can be scheduled.** `--for` and `--until` end a run, wherever it is, as a
+success; the next one carries on. A second run into the same folder ends at
+once. `--quiet` writes only what failed and the summary:
+
+```crontab
+0 1 * * *  jw pictures -d /srv/bilder --until 06:00 --quiet 2>> /var/log/jw-pictures.log
+```
+
+| Exit status | Meaning |
+|---|---|
+| 0 | done, or `--for`, `--until` or `-n` reached |
+| 1 | something failed; the next run tries it again |
+| 75 | another run is at work in the folder |
+| 130 | stopped (Ctrl-C, SIGTERM) |
+
 On a terminal a status line at the bottom shows the progress: the time,
 the items finished with and without pictures, the pictures saved, the
-items an earlier run finished, the speed and where in the trees the walk
-is, the folders it saves scrolling above it. Off a terminal (a log, a
-service), the same line is written once a minute.
+items an earlier run finished, the speed, a host left alone and where in the
+trees the walk is, the folders it saves scrolling above it. Off a terminal (a
+log, a service), the same line is written once a minute.
 `-n` ends the run after that many items, `--workers` (4) is how many are
 downloaded at once.
 

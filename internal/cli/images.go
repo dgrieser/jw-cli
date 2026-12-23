@@ -2,12 +2,14 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
 
 	"github.com/dgrieser/jw-cli/internal/app"
 	"github.com/dgrieser/jw-cli/internal/model"
+	"github.com/dgrieser/jw-cli/internal/remote"
 	"github.com/dgrieser/jw-cli/internal/results"
 )
 
@@ -50,12 +52,24 @@ func (f *imageFlags) write(ctx context.Context, a *app.App, pictures []model.Res
 		if len(files) == 0 {
 			return noPicturesError{fmt.Sprintf("%s: %s", header, a.Text().NoImages)}
 		}
-		if err := downloadAll(ctx, a, files, f.dir); err != nil {
-			return err
+		// one that fails keeps neither the others nor the listing back
+		var failed []error
+		for _, p := range files {
+			err := downloadFile(ctx, a, remote.Download{URL: p.FileURL, Checksum: p.Checksum, Size: p.Filesize, Dir: f.dir, Image: p.Kind == "image"})
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				failed = append(failed, err)
+			}
 		}
-		if !f.meta {
-			return nil
+		if f.meta {
+			rs := results.ResultSet{Kind: kind, Query: query, Items: pictures, Detail: true}
+			if err := writeListing(a, rs, header); err != nil {
+				failed = append(failed, err)
+			}
 		}
+		return errors.Join(failed...)
 	}
 	rs := results.ResultSet{Kind: kind, Query: query, Items: pictures, Detail: f.meta}
 	return writeListing(a, rs, header)

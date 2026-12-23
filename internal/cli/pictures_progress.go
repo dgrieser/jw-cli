@@ -27,11 +27,15 @@ type pictureProgress struct {
 	stopped chan struct{}
 
 	saved, empty, failed int // items this run
-	pictures             int // files of the items saved
+	gone                 int // items and listings that are not there
+	unlisted             int // listings that failed
+	pictures             int // files saved
 	before               int // items finished by an earlier run
 	listings             int // listings walked
 	running              int // items downloading now
 	at                   string
+	waiting              string // the host left alone, until when
+	waitingUntil         time.Time
 }
 
 func newPictureProgress(stderr io.Writer) *pictureProgress {
@@ -125,12 +129,14 @@ func (p *pictureProgress) width() int {
 func (p *pictureProgress) status() string {
 	elapsed := time.Since(p.start).Round(time.Second)
 	done := p.saved + p.empty
-	parts := []string{
-		clock(elapsed),
-		fmt.Sprintf("%d items: %d with %d pictures, %d without", done, p.saved, p.pictures, p.empty),
+	parts := []string{clock(elapsed)}
+	if time.Now().Before(p.waitingUntil) {
+		parts = append(parts, p.waiting)
 	}
-	if p.failed > 0 {
-		parts = append(parts, fmt.Sprintf("%d failed", p.failed))
+	parts = append(parts,
+		fmt.Sprintf("%d items: %d with %d pictures, %d without", done, p.saved, p.pictures, p.empty))
+	if n := p.failed + p.unlisted; n > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed", n))
 	}
 	if p.before > 0 {
 		parts = append(parts, fmt.Sprintf("%d done before", p.before))
@@ -151,11 +157,21 @@ func (p *pictureProgress) status() string {
 func (p *pictureProgress) summary() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	s := fmt.Sprintf("%d with %d pictures, %d without, %d failed", p.saved, p.pictures, p.empty, p.failed)
+	s := fmt.Sprintf("%d with %d pictures, %d without, %d failed", p.saved, p.pictures, p.empty, p.failed+p.unlisted)
+	if p.gone > 0 {
+		s += fmt.Sprintf(", %d not there", p.gone)
+	}
 	if p.before > 0 {
 		s += fmt.Sprintf(", %d done before", p.before)
 	}
 	return s + fmt.Sprintf(", %d listings in %s", p.listings, clock(time.Since(p.start).Round(time.Second)))
+}
+
+// failures is how many items and listings failed in the end.
+func (p *pictureProgress) failures() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.failed + p.unlisted
 }
 
 // clock is a duration as h:mm:ss, or m:ss below an hour.

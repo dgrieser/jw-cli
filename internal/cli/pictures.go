@@ -11,16 +11,21 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
 	"github.com/dgrieser/jw-cli/internal/app"
+	"github.com/dgrieser/jw-cli/internal/httpx"
 	"github.com/dgrieser/jw-cli/internal/i18n"
+	"github.com/dgrieser/jw-cli/internal/remote"
+	"github.com/dgrieser/jw-cli/internal/results"
 	"github.com/dgrieser/jw-cli/internal/service"
 )
 
@@ -38,15 +43,41 @@ var picturePartsDefault = []string{"bible", "library", "media"}
 // row's command opens something with pictures.
 var pictureBranches = []string{"jw library", "jw media browse", "jw site", "jw bible books"}
 
-// doneFile notes, one command a line, what jw pictures has finished.
-const doneFile = ".done"
+// galleryCommand opens an item that is added to: a bible book's gallery.
+const galleryCommand = "jw bible gallery "
+
+const (
+	metadataFile = "metadata.json"
+	// pagesDir holds, in an item's folder, the pages its pictures are from
+	pagesDir = "pages"
+	// listingsFresh is how long a listing upstream answered is taken as is:
+	// short enough for every night's run to see what the day added.
+	listingsFresh = 12 * time.Hour
+	// refreshFresh is the same with --refresh: only for as long as the
+	// steps of one run share what each of them needs.
+	refreshFresh = 10 * time.Minute
+)
+
+// Exit codes of jw pictures, beside 0 and 1.
+const (
+	exitBusy    = 75  // another run is at work in the folder
+	exitStopped = 130 // Ctrl-C, or the service manager
+)
+
+// newPatience is the patience a run asks upstream with; tests need not wait
+// its pauses out.
+var newPatience = httpx.NewPatience
 
 func newPicturesCmd(a *app.App) *cobra.Command {
 	var (
-		dir     string
-		limit   int
-		workers int
-		refresh bool
+		dir      string
+		limit    int
+		workers  int
+		refresh  bool
+		quiet    bool
+		perSec   float64
+		runFor   string
+		runUntil string
 	)
 	cmd := &cobra.Command{
 		Use:   "pictures [bible|library|media|site ...]",
@@ -65,24 +96,34 @@ Without an argument, bible, library and media are walked. Each step is the
 command the listing names on its row, run as jw would run it: with --server
 (or $JW_SERVER), on that jw serve, the pictures downloaded here.
 
-Stop it at any time (Ctrl-C): the next run into the same folder carries on.
-What is finished is noted in .done there: each item, and each listing whose
-items are all finished, so the next run neither downloads nor lists them
-again. An item stopped halfway is done again, its pictures downloaded
-anew. --refresh lists finished listings again, for what was added since;
-finished items are still skipped.
+Run it again and again into the same folder: the folder remembers, for good,
+every item and every picture it has, and a run carries on where the last one
+stopped. An article or a video that is done is never asked for again. The
+listings are: once the walk has reached its end, the next run starts over,
+checks every listing for what was added since, and downloads that. A book's
+gallery is checked the same way, and only its new pictures are downloaded.
+The pages the pictures are from are kept next to them (pages/, gzipped).
 
-In each metadata.json, every picture names the file it was saved as
-("file"), next to it in the folder.
+A run ends when everything is done, or after --for, or at --until, whichever
+is first: made for a cron job at night. It asks each host --rate times a
+second at most; one that says it is busy, or fails, is left alone for a while,
+longer each time (30 seconds up to half an hour, or as long as it asks for),
+and asked more slowly after that. What fails all the same is tried again at
+the end of the run and by the next ones.
 
-On a terminal, a status line at the bottom shows the progress: time, items
-with and without pictures, pictures saved, items done before, speed, and
-where the walk is. Off a terminal, the same line is written every minute.
+One folder holds one language, which it remembers too: a run without -l
+carries on in it. Two runs into the same folder do not get in each other's
+way: the second ends at once.
+
+Exit status: 0 done, or the time is up; 1 something failed, which the next
+run tries again; 75 another run is at work in the folder; 130 stopped.
 
 Examples:
   jw pictures -l de -d bilder               everything, in German
   jw pictures media -n 20                   the first 20 videos' pictures
-  jw pictures library --refresh             what the library added since`,
+  jw pictures -d bilder --for 3600          an hour of it (or --for 1h30m)
+  jw pictures -d bilder --until 06:00       until six in the morning
+  0 1 * * *  jw pictures -d /srv/bilder --until 06:00 --quiet    in a crontab`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			for _, part := range args {
 				if _, ok := pictureRoots[part]; !ok {
@@ -95,31 +136,76 @@ Examples:
 			if len(args) == 0 {
 				args = picturePartsDefault
 			}
-			if workers < 1 {
-				workers = 1
+			if perSec <= 0 {
+				return fmt.Errorf("--rate %v: want more than 0 requests a second", perSec)
 			}
-			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-			defer stop()
-			if err := os.MkdirAll(dir, 0o755); err != nil {
-				return err
-			}
-			done, err := openDone(filepath.Join(dir, doneFile))
+			end, err := endOfRun(time.Now(), runFor, runUntil)
 			if err != nil {
 				return err
 			}
-			defer done.close()
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			stopped := ctx
+			if !end.IsZero() {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, end)
+				defer cancel()
+			}
+			ctx, cancel := context.WithCancel(ctx)
+			defer cancel()
+
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+			unlock, err := lockFolder(filepath.Join(dir, lockFile))
+			if errors.Is(err, errLocked) {
+				return &exitCodeError{code: exitBusy, err: fmt.Errorf("another jw pictures is at work in %s", dir)}
+			} else if err != nil {
+				return err
+			}
+			defer unlock()
+			state, err := openPictureState(dir)
+			if err != nil {
+				return err
+			}
+			defer state.close()
+
+			// before the service is first used, which is built with it
+			if !cmd.Flags().Changed("cache-ttl") {
+				a.Flags.CacheTTL = listingsFresh
+				if refresh {
+					a.Flags.CacheTTL = refreshFresh
+				}
+			}
 			w := &pictureWalk{
-				a: a, ctx: ctx, dir: dir, done: done, limit: limit, refresh: refresh,
-				globals: stepFlags(cmd), slots: make(chan struct{}, workers), seen: map[string]bool{},
+				a: a, ctx: ctx, cancel: cancel, dir: dir, state: state, limit: limit, refresh: refresh, quiet: quiet,
+				globals: stepFlags(cmd), slots: make(chan struct{}, max(workers, 1)), seen: map[string]bool{},
 				progress: newPictureProgress(a.Stderr),
 			}
-			for _, part := range args {
-				w.branch(pictureRoots[part], []string{part})
-			}
+			w.patience = newPatience(perSec, ctx.Done())
+			w.patience.OnPause = w.paused
+			w.ctx = httpx.WithPatience(ctx, w.patience)
+			state.onError = func(err error) { w.abort(fmt.Errorf("cannot note what is done: %w", err)) }
+
+			err = w.run(args)
 			w.progress.finish()
+			if w.fatal != nil {
+				err = w.fatal
+			}
+			if err != nil && (ctx.Err() == nil || w.fatal != nil) {
+				return err
+			}
 			fmt.Fprintln(a.Stderr, w.progress.summary())
-			if ctx.Err() != nil {
-				return &exitCodeError{code: 130, err: errors.New("stopped; run it again to carry on")}
+			switch {
+			case stopped.Err() != nil:
+				return &exitCodeError{code: exitStopped, err: errors.New("stopped; run it again to carry on")}
+			case ctx.Err() != nil:
+				fmt.Fprintln(a.Stderr, "the time is up; run it again to carry on")
+			case w.cut:
+				fmt.Fprintln(a.Stderr, "the limit is reached; run it again to carry on")
+			}
+			if n := w.progress.failures(); n > 0 {
+				return fmt.Errorf("%d failed; the next run tries them again", n)
 			}
 			return nil
 		},
@@ -128,17 +214,71 @@ Examples:
 	fl.StringVarP(&dir, "dir", "d", "pictures", "folder to download into, and to carry on in")
 	fl.IntVarP(&limit, "limit", "n", 0, "at most this many items this run (to try it out)")
 	fl.IntVar(&workers, "workers", 4, "items downloaded at once")
-	fl.BoolVar(&refresh, "refresh", false, "list finished listings again, for what was added since")
+	fl.Float64Var(&perSec, "rate", 5, "requests a second to each host, at most")
+	fl.StringVar(&runFor, "for", "", "stop after this long: seconds (3600), or 90m, 1h30m")
+	fl.StringVar(&runUntil, "until", "", "stop at this time: 06:00 (the next one), or 2006-01-02 06:00")
+	fl.BoolVar(&refresh, "refresh", false, "start over now: check every listing, and what failed, again")
+	fl.BoolVarP(&quiet, "quiet", "q", false, "write only what failed and the summary, for a cron job")
 	return cmd
 }
 
+// endOfRun is when a run started now ends: after span, or at until, the
+// earlier of the two; zero for never.
+func endOfRun(now time.Time, span, until string) (time.Time, error) {
+	var end time.Time
+	if span != "" {
+		d, err := time.ParseDuration(span)
+		if secs, serr := strconv.ParseFloat(span, 64); serr == nil {
+			d, err = time.Duration(secs*float64(time.Second)), nil
+		}
+		if err != nil || d <= 0 {
+			return end, fmt.Errorf("--for %q: want seconds (3600), or 90m, 1h30m", span)
+		}
+		end = now.Add(d)
+	}
+	if until == "" {
+		return end, nil
+	}
+	at, err := parseUntil(now, until)
+	if err != nil {
+		return end, err
+	}
+	if end.IsZero() || at.Before(end) {
+		end = at
+	}
+	return end, nil
+}
+
+func parseUntil(now time.Time, until string) (time.Time, error) {
+	for _, layout := range []string{"15:04", "15:04:05"} {
+		if t, err := time.ParseInLocation(layout, until, now.Location()); err == nil {
+			at := func(day int) time.Time {
+				return time.Date(now.Year(), now.Month(), day, t.Hour(), t.Minute(), t.Second(), 0, now.Location())
+			}
+			if today := at(now.Day()); today.After(now) {
+				return today, nil
+			}
+			return at(now.Day() + 1), nil
+		}
+	}
+	for _, layout := range []string{time.RFC3339, "2006-01-02 15:04", "2006-01-02T15:04", "2006-01-02 15:04:05"} {
+		if t, err := time.ParseInLocation(layout, until, now.Location()); err == nil {
+			if !t.After(now) {
+				return t, fmt.Errorf("--until %s is past", until)
+			}
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("--until %q: want a time (06:00) or a date and time (2006-01-02 06:00)", until)
+}
+
 // stepFlags are the global flags the command was given, for each step to
-// run with: the language, the server, the cache, ...
+// run with: the server, the cache, ... The language is the folder's.
 func stepFlags(cmd *cobra.Command) []string {
 	var out []string
 	global := cmd.Root().PersistentFlags()
 	cmd.Flags().Visit(func(f *pflag.Flag) {
-		if global.Lookup(f.Name) == nil || f.Name == "file" || f.Name == "output" {
+		if global.Lookup(f.Name) == nil || f.Name == "file" || f.Name == "output" || f.Name == "lang" {
 			return // the command's own, or each step's own
 		}
 		out = append(out, "--"+f.Name+"="+f.Value.String())
@@ -147,107 +287,314 @@ func stepFlags(cmd *cobra.Command) []string {
 }
 
 type pictureWalk struct {
-	a       *app.App
-	ctx     context.Context
-	dir     string
-	done    *doneSet
-	limit   int
-	refresh bool
-	globals []string
-	slots   chan struct{}
+	a        *app.App
+	ctx      context.Context
+	cancel   context.CancelFunc
+	dir      string
+	state    *pictureState
+	limit    int
+	refresh  bool
+	quiet    bool
+	globals  []string
+	slots    chan struct{}
+	patience *httpx.Patience
 
 	progress *pictureProgress
+	pass     int64 // when the walk under way was started, by an earlier run maybe
 	seen     map[string]bool
 	started  int
+	cut      bool // --limit kept something from being started
+
+	againMu sync.Mutex
+	again   []pictureItem // failed, for another try at the end
+	last    bool          // that try
+
+	aborted sync.Once
+	fatal   error // what ended the run
+}
+
+// abort ends the run for something that would fail every further item too.
+func (w *pictureWalk) abort(err error) {
+	w.aborted.Do(func() {
+		w.fatal = err
+		w.cancel()
+	})
+}
+
+// pictureItem is a row whose command opens something with pictures, and
+// where in the trees it is.
+type pictureItem struct {
+	listedRow
+	trail []string
+}
+
+// run walks the parts, each from where the last run stopped, and then tries
+// once more what failed.
+func (w *pictureWalk) run(parts []string) error {
+	if err := w.language(); err != nil {
+		return err
+	}
+	for _, part := range parts {
+		w.pass = w.state.startPass(part, w.refresh)
+		listed := w.branch(pictureRoots[part], []string{part})
+		if w.ctx.Err() == nil && !w.cut && listed {
+			w.state.endPass(part)
+		}
+	}
+	again := w.again
+	w.again, w.last = nil, true
+	w.each(again)
+	return w.ctx.Err()
+}
+
+// language settles the language of the run: the folder's, which the first
+// run into it settles. A cron job has not the reader's locale.
+func (w *pictureWalk) language() error {
+	kept, asked := w.state.language(), w.a.Flags.Lang
+	if kept != "" && (asked == "" || asked == kept) {
+		w.setLanguage(kept)
+		return nil
+	}
+	var symbol string
+	resolve := func() error {
+		if !w.a.Remote() {
+			lng, err := w.a.Lang(w.ctx)
+			symbol = lng.Symbol
+			return err
+		}
+		// the server resolves it for any command
+		resp, err := remoteCall(w.ctx, w.a, remote.Request{Args: []string{"library", "--output=json"}})
+		if err != nil {
+			return err
+		}
+		if resp.Language == nil {
+			if resp.Error != nil {
+				return resp.Error
+			}
+			return errors.New("jw serve did not say which language it answered in")
+		}
+		symbol = resp.Language.Symbol
+		return nil
+	}
+	if err := w.patiently(resolve); err != nil {
+		return err
+	}
+	if kept != "" && symbol != kept {
+		return fmt.Errorf("%s holds the pictures of language %s, not %s: use another folder for that (-d)", w.dir, kept, symbol)
+	}
+	w.state.setLanguage(symbol)
+	w.setLanguage(symbol)
+	return nil
+}
+
+func (w *pictureWalk) setLanguage(symbol string) {
+	w.globals = append(w.globals, "--lang="+symbol)
+}
+
+// patiently runs do; on a jw serve, it is asked again while it, or what it
+// asks, is in trouble, as httpx.Patience does with what is asked from here.
+func (w *pictureWalk) patiently(do func() error) error {
+	if !w.a.Remote() {
+		return do()
+	}
+	return w.patience.Do(w.ctx, w.a.Flags.Server, func() httpx.Attempt {
+		err := do()
+		var gaveUp *httpx.GaveUpError
+		var said *remote.Error
+		switch {
+		case err == nil, noPictures(err), isGone(err), diskFull(err), errors.As(err, &gaveUp), errors.Is(err, remote.ErrRefused):
+			return httpx.Attempt{Err: err}
+		case errors.As(err, &said) && !upstreamTrouble.MatchString(said.Message):
+			return httpx.Attempt{Err: err} // the command's own: it fails again
+		case strings.Contains(err.Error(), "HTTP 429"), strings.Contains(err.Error(), "HTTP 503"):
+			return httpx.Attempt{Trouble: httpx.Throttled, Err: err}
+		}
+		return httpx.Attempt{Trouble: httpx.Failing, Err: err}
+	})
+}
+
+// upstreamTrouble is what a jw serve says where jw.org did not answer it.
+var upstreamTrouble = regexp.MustCompile(`HTTP (403|429|5\d\d)|timeout|deadline|no answer|connection|broke off|dial |EOF|challenge|JavaScript`)
+
+// paused shows, and says, that a host is left alone.
+func (w *pictureWalk) paused(host string, until time.Time, reason string) {
+	why := fmt.Sprintf("%s left alone until %s (%s)", host, until.Format("15:04:05"), reason)
+	w.progress.update(func(p *pictureProgress) { p.waiting, p.waitingUntil = why, until })
+	if !w.quiet {
+		w.say(w.a.Stderr, "%s\n", why)
+	}
 }
 
 // step runs one jw command line, as a listing names it, with extra
-// arguments; its stdout.
-func (w *pictureWalk) step(command string, extra ...string) (string, error) {
+// arguments; its stdout. prepare, if any, is given the app it runs in.
+func (w *pictureWalk) step(ctx context.Context, prepare func(*app.App), command string, extra ...string) (string, error) {
 	args, ok := splitCommand(command)
 	if !ok {
 		return "", fmt.Errorf("not a jw command: %s", command)
 	}
+	args = append(append(args, extra...), w.globals...)
 	var stdout, stderr bytes.Buffer
-	step := app.NewStep(app.Flags{}, w.a, &stdout, &stderr)
-	defer step.Close()
-	root := NewRootCmd(step)
-	root.SetArgs(append(append(args, extra...), w.globals...))
-	root.SetOut(&stdout)
-	root.SetErr(&stderr)
-	err := root.ExecuteContext(w.ctx)
-	_ = step.Flush()
+	err := w.patiently(func() error {
+		stdout.Reset()
+		step := app.NewStep(app.Flags{}, w.a, &stdout, &stderr)
+		defer step.Close()
+		if prepare != nil {
+			prepare(step)
+		}
+		root := NewRootCmd(step)
+		root.SetArgs(args)
+		root.SetOut(&stdout)
+		root.SetErr(&stderr)
+		err := root.ExecuteContext(ctx)
+		_ = step.Flush()
+		return err
+	})
+	if errors.Is(err, remote.ErrRefused) {
+		w.abort(err)
+	}
 	return stdout.String(), err
 }
 
 // branch walks one listing: its items at once, up to the workers, the
-// listings below it one after the other. It reports whether everything
-// below it is finished, which is then noted, so the next run skips it.
+// listings below it one after the other. It reports whether this and every
+// listing below it was read.
 func (w *pictureWalk) branch(command string, trail []string) bool {
-	if w.ctx.Err() != nil || w.full() {
+	if w.stops() {
 		return false
-	}
-	if w.done.has(command) && !w.refresh {
-		return true
 	}
 	w.progress.update(func(p *pictureProgress) { p.at = strings.Join(trail, " › ") })
-	out, err := w.step(command, "-o", "json")
-	w.progress.update(func(p *pictureProgress) { p.listings++ })
-	if err != nil {
-		if w.ctx.Err() == nil {
-			w.say(w.a.Stderr, "%s: %v\n", command, err)
-		}
-		return false
-	}
-	rows, err := listedRows(out)
-	if err != nil {
-		w.say(w.a.Stderr, "%s: %v\n", command, err)
-		return false
-	}
+	rows, listed := w.rows(command, trail)
 	// a listing's rows are its own before any listing below it is walked: a
 	// publication's parts each list the others again, as siblings, not below
-	var own []listedRow
+	var items []pictureItem
+	var below []listedRow
 	for _, r := range rows {
-		if r.Command != "" && !w.seen[r.Command] {
-			w.seen[r.Command] = true
-			own = append(own, r)
+		switch {
+		case r.Command == "" || w.seen[r.Command]:
+			continue
+		case isBranch(r.Command):
+			below = append(below, r)
+		case !w.due(r.Command):
+			w.progress.update(func(p *pictureProgress) { p.before++ })
+		default:
+			items = append(items, pictureItem{r, trail})
+		}
+		w.seen[r.Command] = true
+	}
+	w.each(items)
+	for _, r := range below {
+		if !w.branch(r.Command, append(slices.Clip(trail), safeName(r.Title))) {
+			listed = false
 		}
 	}
-	complete := true
+	return listed
+}
+
+// each does the items, as many at once as there are workers.
+func (w *pictureWalk) each(items []pictureItem) {
 	var wg sync.WaitGroup
-	var mu sync.Mutex
-	for _, r := range own {
-		if w.ctx.Err() != nil || w.full() {
-			complete = false
-			break
+	defer wg.Wait()
+	for _, it := range items {
+		if !w.last && w.stops() {
+			return
 		}
-		if isBranch(r.Command) {
-			if !w.branch(r.Command, append(trail[:len(trail):len(trail)], safeName(r.Title))) {
-				complete = false
-			}
-			continue
-		}
-		if w.done.has(r.Command) {
-			w.progress.update(func(p *pictureProgress) { p.before++ })
-			continue
+		select {
+		case w.slots <- struct{}{}:
+		case <-w.ctx.Done():
+			return
 		}
 		w.started++
-		w.slots <- struct{}{}
-		wg.Add(1)
-		go func(r listedRow) {
-			defer func() { <-w.slots; wg.Done() }()
-			if !w.item(r, trail) {
-				mu.Lock()
-				complete = false
-				mu.Unlock()
+		wg.Go(func() {
+			defer func() { <-w.slots }()
+			w.item(it)
+		})
+	}
+}
+
+// stops reports whether nothing more is started: the run was stopped, its
+// time is up, or it has started as many items as --limit lets it.
+func (w *pictureWalk) stops() bool {
+	if w.limit > 0 && w.started >= w.limit {
+		w.cut = true
+	}
+	return w.cut || w.ctx.Err() != nil
+}
+
+// rows are the rows of a listing: as this walk read them already, or read
+// now. Where they cannot be, those read last stand in, and false says so,
+// unless the listing is not to be had at all.
+func (w *pictureWalk) rows(command string, trail []string) ([]listedRow, bool) {
+	kept := w.state.listing(command)
+	if kept.At >= w.pass && kept.Fails == 0 {
+		return kept.Rows, true
+	}
+	out, err := w.step(w.ctx, nil, command, "-o", "json")
+	if w.ctx.Err() != nil {
+		return kept.Rows, false
+	}
+	w.progress.update(func(p *pictureProgress) { p.listings++ })
+	var rows []listedRow
+	if err == nil {
+		rows, err = listedRows(out)
+	}
+	if err == nil && len(rows) == 0 && len(kept.Rows) > 0 {
+		err = fmt.Errorf("lists nothing, where it listed %d", len(kept.Rows))
+	}
+	if err != nil {
+		w.say(w.a.Stderr, "%s: %v\n", command, err)
+		fails := w.state.listingFailed(command)
+		if isGone(err) {
+			w.progress.update(func(p *pictureProgress) { p.gone++ })
+			return kept.Rows, true
+		}
+		w.progress.update(func(p *pictureProgress) { p.unlisted++ })
+		// one that keeps failing does not keep the walk from ever ending,
+		// which would keep everything else from being checked again
+		return kept.Rows, fails >= 3
+	}
+	if kept.At > 0 && !w.quiet {
+		had := map[string]bool{}
+		for _, r := range kept.Rows {
+			had[r.Command] = true
+		}
+		added := 0
+		for _, r := range rows {
+			if r.Command != "" && !had[r.Command] {
+				added++
 			}
-		}(r)
+		}
+		if added > 0 {
+			w.say(w.a.Stderr, "%s: %d new\n", strings.Join(trail, " › "), added)
+		}
 	}
-	wg.Wait()
-	if complete && len(rows) > 0 && w.ctx.Err() == nil {
-		w.done.add(command)
+	w.state.listed(command, rows)
+	return rows, true
+}
+
+// due reports whether an item is to be done: a new one, one that was not
+// finished or failed, and in every walk a gallery, for what was added to it.
+// One that failed often, or is not there, is tried less and less often.
+func (w *pictureWalk) due(command string) bool {
+	it := w.state.item(command)
+	switch it.Status {
+	case itemDone:
+		return strings.HasPrefix(command, galleryCommand) && it.At < w.pass
+	case itemFailed:
+		return w.refresh || time.Since(time.Unix(0, it.At)) >= retryAfterFailures(it.Fails, it.Gone)
 	}
-	return complete && w.ctx.Err() == nil
+	return true
+}
+
+// retryAfterFailures is how long an item that failed so often is let be.
+func retryAfterFailures(fails int, gone bool) time.Duration {
+	const day = 24 * time.Hour
+	switch {
+	case gone:
+		return min(day<<min(fails-1, 5), 30*day)
+	case fails < 3:
+		return 0
+	}
+	return min(day<<min(fails-3, 5), 7*day)
 }
 
 // say writes one line of the walk's, above the progress: the items running
@@ -256,47 +603,154 @@ func (w *pictureWalk) say(out io.Writer, format string, args ...any) {
 	w.progress.printf(out, format, args...)
 }
 
-// full reports whether this run has started as many items as --limit lets
-// it: the walk ends there.
-func (w *pictureWalk) full() bool { return w.limit > 0 && w.started >= w.limit }
-
-// item downloads the pictures of one row's command, with their metadata; it
-// reports whether the item is finished, with pictures or none.
-func (w *pictureWalk) item(r listedRow, trail []string) bool {
-	folder := filepath.Join(append(append([]string{w.dir}, trail...), itemFolder(r))...)
+// item downloads the pictures of one row's command that are not here yet,
+// with the metadata of all of them, and notes how that went.
+func (w *pictureWalk) item(it pictureItem) {
+	if w.last {
+		w.progress.update(func(p *pictureProgress) { p.failed-- })
+	}
+	kept := w.state.item(it.Command)
+	rel := kept.Dir
+	if rel == "" {
+		rel = filepath.ToSlash(filepath.Join(append(slices.Clip(it.trail), itemFolder(it.listedRow))...))
+	}
+	folder := filepath.Join(w.dir, filepath.FromSlash(rel))
+	fail := func(err error, gone bool) {
+		if diskFull(err) {
+			w.abort(err)
+			return
+		}
+		w.say(w.a.Stderr, "%s: %v\n", it.Command, err)
+		w.state.itemFailed(it.Command, rel, gone)
+		if gone {
+			w.progress.update(func(p *pictureProgress) { p.gone++ })
+			return
+		}
+		w.progress.update(func(p *pictureProgress) { p.failed++ })
+		if !w.last {
+			w.againMu.Lock()
+			w.again = append(w.again, it)
+			w.againMu.Unlock()
+		}
+	}
 	if err := os.MkdirAll(folder, 0o755); err != nil {
-		w.say(w.a.Stderr, "%s: %v\n", r.Command, err)
-		return false
+		fail(err, false)
+		return
+	}
+	have := picturesHere(folder, kept)
+	fresh := 0
+	prepare := func(step *app.App) {
+		step.Keep(have)
+		step.OnDownload = func(url, path string) {
+			fresh++
+			have[url] = path
+			w.state.picture(it.Command, rel, url, filepath.Base(path))
+			w.progress.update(func(p *pictureProgress) { p.pictures++ })
+		}
 	}
 	w.progress.update(func(p *pictureProgress) { p.running++ })
-	_, err := w.step(r.Command, "--download-images", "--image-meta", "-o", "json",
-		"-d", folder, "-f", filepath.Join(folder, "metadata.json"))
+	meta := filepath.Join(folder, "."+metadataFile)
+	_, err := w.step(httpx.WithArchive(w.ctx, filepath.Join(folder, pagesDir)), prepare, it.Command,
+		"--download-images", "--image-meta", "-o", "json", "-d", folder, "-f", meta)
 	w.progress.update(func(p *pictureProgress) { p.running-- })
-	entries, _ := os.ReadDir(folder)
-	if len(entries) == 0 {
-		_ = os.Remove(folder) // nothing to keep: no pictures, or it failed
+	if w.ctx.Err() != nil && err != nil {
+		// cut short: what is here is noted, the next run gets the rest
+		_ = os.Remove(meta)
+		_ = os.Remove(folder) // if nothing is in it
+		return
+	}
+	if _, serr := os.Stat(meta); serr == nil {
+		if rerr := os.Rename(meta, filepath.Join(folder, metadataFile)); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+	}
+	if len(have) == 0 {
+		// nothing to keep: no pictures, or it failed, maybe for what the
+		// page says
+		_ = os.RemoveAll(filepath.Join(folder, pagesDir))
+		_ = os.Remove(folder)
 	}
 	switch {
-	case w.ctx.Err() != nil:
-		return false
 	case err == nil:
-		files := 0
-		for _, e := range entries {
-			if e.Name() != "metadata.json" && !strings.HasSuffix(e.Name(), ".part") {
-				files++
+		w.state.itemDone(it.Command, rel)
+		if fresh == 0 && kept.Status == itemDone {
+			w.progress.update(func(p *pictureProgress) { p.before++ })
+			return
+		}
+		w.progress.update(func(p *pictureProgress) { p.saved++ })
+		if !w.quiet {
+			w.say(w.a.Stdout, "%s\n", folder)
+		}
+	case noPictures(err):
+		w.state.itemDone(it.Command, "")
+		w.progress.update(func(p *pictureProgress) {
+			if kept.Status == itemDone {
+				p.before++
+			} else {
+				p.empty++
+			}
+		})
+	default:
+		fail(err, isGone(err))
+	}
+}
+
+// picturesHere are the pictures of an item that are in its folder, by URL
+// their path. Those of an item that is done count as there wherever they
+// went since; those of one that is not are looked for.
+func picturesHere(folder string, kept itemState) map[string]string {
+	have := map[string]string{}
+	for url, name := range kept.Pictures {
+		path := filepath.Join(folder, name)
+		if kept.Status != itemDone {
+			if st, err := os.Stat(path); err != nil || st.Size() == 0 {
+				continue
 			}
 		}
-		w.progress.update(func(p *pictureProgress) { p.saved++; p.pictures += files })
-		w.say(w.a.Stdout, "%s\n", folder)
-	case noPictures(err):
-		w.progress.update(func(p *pictureProgress) { p.empty++ })
-	default:
-		w.progress.update(func(p *pictureProgress) { p.failed++ })
-		w.say(w.a.Stderr, "%s: %v\n", r.Command, err)
+		have[url] = path
+	}
+	if len(have) > 0 || kept.Status != itemDone {
+		return have
+	}
+	// done by a version that kept no list of them: the metadata names them
+	var rs results.ResultSet
+	if b, err := os.ReadFile(filepath.Join(folder, metadataFile)); err == nil && json.Unmarshal(b, &rs) == nil {
+		for _, r := range rs.Items {
+			if r.File != "" && r.FileURL != "" {
+				have[r.FileURL] = filepath.Join(folder, r.File)
+			}
+		}
+	}
+	return have
+}
+
+// diskFull reports a failure that is this machine's, and every further item's.
+func diskFull(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EROFS)
+}
+
+// isGone reports whether a step failed only for what is not there: here by
+// the error, from a jw serve by its words.
+func isGone(err error) bool {
+	if err == nil {
 		return false
 	}
-	w.done.add(r.Command)
-	return true
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range joined.Unwrap() {
+			if !isGone(e) {
+				return false
+			}
+		}
+		return true
+	}
+	var said *remote.Error
+	if errors.As(err, &said) {
+		return strings.HasSuffix(said.Message, "HTTP 404") || strings.HasSuffix(said.Message, "HTTP 410")
+	}
+	if next := errors.Unwrap(err); next != nil {
+		return isGone(next)
+	}
+	return httpx.IsGone(err)
 }
 
 // noPictures reports whether a step failed for want of pictures, which
@@ -321,9 +775,9 @@ func noPictures(err error) bool {
 // listedRow is a row of a listing as its JSON has it; a bible book names
 // itself by name.
 type listedRow struct {
-	Title   string `json:"title"`
-	Name    string `json:"name"`
-	Command string `json:"command"`
+	Title   string `json:"title,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Command string `json:"command,omitempty"`
 }
 
 func listedRows(out string) ([]listedRow, error) {
@@ -431,46 +885,3 @@ func splitCommand(command string) ([]string, bool) {
 	}
 	return args[1:], true
 }
-
-// doneSet is what is finished, kept in a file for the next run, each
-// command written as soon as it is finished.
-type doneSet struct {
-	mu   sync.Mutex
-	cmds map[string]bool
-	f    *os.File
-}
-
-func openDone(path string) (*doneSet, error) {
-	d := &doneSet{cmds: map[string]bool{}}
-	if b, err := os.ReadFile(path); err == nil {
-		for line := range strings.SplitSeq(string(b), "\n") {
-			if line != "" {
-				d.cmds[line] = true
-			}
-		}
-	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return nil, err
-	}
-	d.f = f
-	return d, nil
-}
-
-func (d *doneSet) has(cmd string) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.cmds[cmd]
-}
-
-func (d *doneSet) add(cmd string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.cmds[cmd] {
-		return
-	}
-	d.cmds[cmd] = true
-	_, _ = d.f.WriteString(cmd + "\n")
-}
-
-func (d *doneSet) close() { _ = d.f.Close() }

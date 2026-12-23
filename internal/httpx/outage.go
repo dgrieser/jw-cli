@@ -47,6 +47,9 @@ const maxRetryAfter = 5 * time.Second
 // sendDirect issues a GET or HEAD of rawURL with hdr — both ask without
 // changing anything, so asking again is safe — and notes how the host did.
 func (c *Client) sendDirect(ctx context.Context, method, rawURL string, hdr http.Header) (*http.Response, error) {
+	if p := patienceOf(ctx); p != nil {
+		return c.sendPatient(ctx, p, method, rawURL, hdr)
+	}
 	host := hostOf(rawURL)
 	kept := hasKept(ctx)
 	if kept && c.hostDown(host) {

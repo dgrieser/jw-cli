@@ -83,7 +83,8 @@ func (c *Cache) memo(ctx context.Context, key string, anew bool, build func(cont
 	old, have := c.loadMemo(key)
 	// a rebuild that failed lately would most likely fail again, after
 	// waiting on the same unanswering server
-	if have && !anew && time.Now().Unix() < old.Retry {
+	patient := patienceOf(ctx) != nil
+	if have && !anew && !patient && time.Now().Unix() < old.Retry {
 		return memoResult{old.Value, old.Deps}, nil
 	}
 	if have && !anew {
@@ -109,7 +110,8 @@ func (c *Cache) memo(ctx context.Context, key string, anew bool, build func(cont
 			c.removeMemo(key)
 			return memoResult{}, err
 		}
-		if have {
+		// a crawl is told, rather than taking the last value for news
+		if have && !patient {
 			// and is not tried again for a while, by this process or the
 			// next
 			old.Retry = time.Now().Add(backOffFor).Unix()

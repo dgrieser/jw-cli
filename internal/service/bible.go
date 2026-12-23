@@ -617,7 +617,7 @@ func (s *Service) BibleMedia(ctx context.Context, lng model.Language, input stri
 				items = append(items, r)
 				continue
 			}
-			m = s.WithGalleryMeta(ctx, m)
+			m, _ = s.WithGalleryMeta(ctx, m)
 			m.Verses = distinctVerses(m.Verses, s.BookTable(ctx, lng))
 			r := ImageResult(m, ref)
 			r.JWLink = m.FinderLink
@@ -633,9 +633,13 @@ func (s *Service) BibleMedia(ctx context.Context, lng model.Language, input stri
 // WithGalleryPages fills in what a gallery's tiles leave out of each
 // picture, read from its gallery page as WithGalleryMeta does: its
 // explanation, credit, full size and the verses it goes with. A page that
-// cannot be read leaves its row as it is.
-func (s *Service) WithGalleryPages(ctx context.Context, lng model.Language, rows []model.Result) []model.Result {
+// cannot be read leaves its row as it is; the error says how many could not,
+// and why the first of them.
+func (s *Service) WithGalleryPages(ctx context.Context, lng model.Language, rows []model.Result) ([]model.Result, error) {
 	out := slices.Clone(rows)
+	var mu sync.Mutex
+	var first error
+	unread := 0
 	table := s.BookTable(ctx, lng)
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, excerptWorkers)
@@ -648,7 +652,14 @@ func (s *Service) WithGalleryPages(ctx context.Context, lng model.Language, rows
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			m := model.MediaAsset{URL: r.FileURL, SourceURL: r.WOLLink, Caption: r.Title}
-			m = s.WithGalleryMeta(ctx, m)
+			m, err := s.WithGalleryMeta(ctx, m)
+			if err != nil && !httpx.IsGone(err) {
+				mu.Lock()
+				if unread++; first == nil {
+					first = err
+				}
+				mu.Unlock()
+			}
 			m.Verses = distinctVerses(m.Verses, table)
 			r.Image = m.Meta()
 			if r.Kind == "image" && m.URL != "" {
@@ -657,7 +668,10 @@ func (s *Service) WithGalleryPages(ctx context.Context, lng model.Language, rows
 		})
 	}
 	wg.Wait()
-	return out
+	if first != nil {
+		return out, fmt.Errorf("the pages of %d pictures could not be read, their metadata is incomplete: %w", unread, first)
+	}
+	return out, nil
 }
 
 // distinctVerses leaves out a verse named again in another spelling: the
@@ -723,16 +737,15 @@ func (s *Service) clipResult(ctx context.Context, lng model.Language, lank strin
 // WithGalleryMeta fills in what the study pane leaves out. A verse's picture is
 // listed there as a thumbnail with a one-line title; its explanatory caption
 // and its rights line are written down only on the gallery page it links to, so
-// that page is read (cached for a month) whenever a picture names one. Failing
-// to read it costs the extra words, not the entry: the thumbnail's own title
-// stays.
-func (s *Service) WithGalleryMeta(ctx context.Context, m model.MediaAsset) model.MediaAsset {
+// that page is read (cached) whenever a picture names one. Failing to read it
+// costs the extra words, not the entry: m comes back as it was, with the error.
+func (s *Service) WithGalleryMeta(ctx context.Context, m model.MediaAsset) (model.MediaAsset, error) {
 	if m.SourceURL == "" {
-		return m
+		return m, nil
 	}
 	g, err := s.WOL.GalleryItem(ctx, m.SourceURL)
 	if err != nil {
-		return m
+		return m, err
 	}
 	if g.URL != "" && g.URL != m.URL {
 		if m.ThumbnailURL == "" {
@@ -758,7 +771,7 @@ func (s *Service) WithGalleryMeta(ctx context.Context, m model.MediaAsset) model
 			m.Verses = append(m.Verses, v)
 		}
 	}
-	return m
+	return m, nil
 }
 
 // Book is one bible book, numbered as the APIs number them.

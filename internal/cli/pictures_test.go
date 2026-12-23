@@ -1,100 +1,598 @@
 package cli
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/dgrieser/jw-cli/internal/httpx"
 )
 
-// picturesMux is the library of libraryMux with one category whose article
-// has a picture on the mock itself, to be downloaded.
-func picturesMux(t *testing.T) *http.ServeMux {
-	mux := libraryMux(t)
-	mux.HandleFunc("/en/wol/library/r1/lp-e/all-publications/glossary", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`<html><body><article id="article"><h1><a class="backNav" href="/en/wol/library/r1/lp-e/all-publications">Glossary</a></h1>
-		<ul class="directory">
-		  <li class="row card"><a class="cardContainer" href="/en/wol/d/r1/lp-e/2024361"><div class="cardLine1">Rahab</div></a></li>
-		  <li class="row card"><a class="cardContainer" href="/en/wol/d/r1/lp-e/2024362"><div class="cardLine1">Words</div></a></li>
-		</ul></article></body></html>`))
+// Nobody waits half an hour on a test.
+func init() {
+	newPatience = func(_ float64, done <-chan struct{}) *httpx.Patience {
+		return &httpx.Patience{
+			Every: time.Microsecond, Pauses: []time.Duration{time.Millisecond, 5 * time.Millisecond},
+			Waits: []time.Duration{time.Millisecond}, Tries: 5, ThrottledTries: 10, Done: done,
+		}
+	}
+}
+
+// pictureSite is a library of one category whose pages can be changed and
+// made to fail, with every request to it counted.
+type pictureSite struct {
+	*httptest.Server
+	mu   sync.Mutex
+	docs []string                                           // the documents the category lists
+	own  map[string]string                                  // pages by path
+	fail map[string]func(n int, w http.ResponseWriter) bool // answers the n-th request of a path, or not
+	hits map[string]int
+}
+
+const (
+	glossaryPath = "/en/wol/library/r1/lp-e/all-publications/glossary"
+	docPath      = "/en/wol/d/r1/lp-e/"
+)
+
+func newPictureSite(t *testing.T) *pictureSite {
+	s := &pictureSite{docs: []string{"1", "2"}, own: map[string]string{}, fail: map[string]func(int, http.ResponseWriter) bool{}, hits: map[string]int{}}
+	mux := languagesMux(t)
+	mux.HandleFunc("/en", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`<a href="/en/wol/h/r1/lp-e">home</a>`))
 	})
-	mux.HandleFunc("/en/wol/d/r1/lp-e/2024361", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`<html><body><div id="article"><header><h1>Rahab</h1></header><div class="bodyTxt">
-		<p>RAHAB hid the spies. (<a href="/en/wol/bc/r1/lp-e/2024361/0/0" class="b">Josh. 2:4</a>)</p>
-		<figure><img src="/img/rahab.jpg" alt="Rahab" width="1200" height="675"/><figcaption>Rahab at the window</figcaption></figure>
-		</div></div></body></html>`))
-	})
-	mux.HandleFunc("/en/wol/d/r1/lp-e/2024362", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`<html><body><div id="article"><header><h1>Words</h1></header><div class="bodyTxt"><p>No pictures.</p></div></div></body></html>`))
-	})
-	mux.HandleFunc("/img/rahab.jpg", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/jpeg")
-		w.Write([]byte("JPEG"))
-	})
-	return mux
+	s.own["/en/wol/library/r1/lp-e"] = `<article id="article"><h1>Library</h1><ul class="directory">
+		<li class="row card"><a class="cardContainer" href="` + glossaryPath + `"><div class="cardLine1">Glossary</div></a></li></ul></article>`
+	s.article("1", "/img/rahab.jpg")
+	s.article("2")
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if r.Method == http.MethodGet {
+			s.hits[r.URL.Path]++
+		}
+		if f := s.fail[r.URL.Path]; f != nil && f(s.hits[r.URL.Path], w) {
+			return
+		}
+		if body, ok := s.own[r.URL.Path]; ok {
+			fmt.Fprintf(w, "<html><body>%s</body></html>", body)
+			return
+		}
+		switch {
+		case r.URL.Path == glossaryPath:
+			fmt.Fprint(w, `<html><body><article id="article"><h1>Glossary</h1><ul class="directory">`)
+			for _, d := range s.docs {
+				fmt.Fprintf(w, `<li class="row card"><a class="cardContainer" href="%s%s"><div class="cardLine1">Word %s</div></a></li>`, docPath, d, d)
+			}
+			fmt.Fprint(w, `</ul></article></body></html>`)
+		case strings.HasPrefix(r.URL.Path, "/img/"):
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Write([]byte("JPEG " + r.URL.Path))
+		default:
+			mux.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+// article sets a document's page, with these pictures.
+func (s *pictureSite) article(id string, pictures ...string) {
+	var b strings.Builder
+	fmt.Fprintf(&b, `<div id="article"><header><h1>Word %s</h1></header><div class="bodyTxt"><p>Hid the spies. (<a href="/en/wol/bc/r1/lp-e/%s/0/0" class="b">Josh. 2:4</a>)</p>`, id, id)
+	for _, p := range pictures {
+		fmt.Fprintf(&b, `<figure><img src="%s" alt="Rahab" width="1200" height="675"/><figcaption>Rahab at the window</figcaption></figure>`, p)
+	}
+	s.own[docPath+id] = b.String() + `</div></div>`
+}
+
+func (s *pictureSite) failWith(path string, times, status int, header ...string) {
+	s.fail[path] = func(n int, w http.ResponseWriter) bool {
+		if n > times {
+			return false
+		}
+		for i := 0; i+1 < len(header); i += 2 {
+			w.Header().Set(header[i], header[i+1])
+		}
+		w.WriteHeader(status)
+		return true
+	}
+}
+
+const always = 1 << 30
+
+func (s *pictureSite) requests(path string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hits[path]
+}
+
+// crawl is one run of jw pictures library into dir, checking every listing.
+func (s *pictureSite) crawl(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	return runLocalCmd(t, s.URL, append([]string{"--cache-ttl", "0", "-l", "en", "pictures", "library", "-d", dir}, args...)...)
+}
+
+func (s *pictureSite) mustCrawl(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	out, err := s.crawl(t, dir, args...)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	return out
+}
+
+func wantPicture(t *testing.T, dir, doc, name, from string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "library", "Glossary", doc, name))
+	if err != nil || string(b) != "JPEG "+from {
+		t.Errorf("picture %s of %s: %q, %v", name, doc, b, err)
+	}
 }
 
 // jw pictures walks the library down to its articles, downloads each one's
-// pictures with their metadata into a folder of its own, and a second run
-// does nothing again.
+// pictures with their metadata and page into a folder of its own, and a
+// second run asks for none of it again.
 func TestPicturesCommand(t *testing.T) {
-	upstream := httptest.NewServer(picturesMux(t))
-	t.Cleanup(upstream.Close)
-	cache, dir := t.TempDir(), t.TempDir()
-	run := func(args ...string) string {
-		t.Helper()
-		out, err := runLocalCmd(t, upstream.URL, append([]string{"--cache-dir", cache, "-l", "en", "pictures", "library", "-d", dir}, args...)...)
-		if err != nil {
-			t.Fatalf("%v\n%s", err, out)
-		}
-		return out
-	}
-	out := run()
-	folder := filepath.Join(dir, "library", "Glossary", "2024361")
-	if b, err := os.ReadFile(filepath.Join(folder, "rahab.jpg")); err != nil || string(b) != "JPEG" {
-		t.Fatalf("picture not downloaded (%v):\n%s", err, out)
-	}
+	s, dir := newPictureSite(t), t.TempDir()
+	out := s.mustCrawl(t, dir)
+	wantPicture(t, dir, "1", "rahab.jpg", "/img/rahab.jpg")
+	folder := filepath.Join(dir, "library", "Glossary", "1")
 	meta, err := os.ReadFile(filepath.Join(folder, "metadata.json"))
 	if err != nil || !strings.Contains(string(meta), "Rahab at the window") || !strings.Contains(string(meta), "Josh. 2:4") ||
 		!strings.Contains(string(meta), `"file": "rahab.jpg"`) {
 		t.Errorf("metadata (%v):\n%s", err, meta)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "library", "Glossary", "2024362")); !os.IsNotExist(err) {
+	if pages, _ := filepath.Glob(filepath.Join(folder, "pages", "1-*.gz")); len(pages) != 1 {
+		t.Errorf("the article's page is not kept: %v", pages)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "library", "Glossary", "2")); !os.IsNotExist(err) {
 		t.Errorf("a folder for an article without pictures")
 	}
-	if !strings.Contains(out, "without") {
-		t.Errorf("no summary:\n%s", out)
+	if !strings.Contains(out, "1 with 1 pictures, 1 without, 0 failed") {
+		t.Errorf("summary:\n%s", out)
 	}
-	done, _ := os.ReadFile(filepath.Join(dir, doneFile))
-	for _, want := range []string{"jw article 2024361", "jw article 2024362", "jw library all-publications/glossary"} {
-		if !strings.Contains(string(done), want+"\n") {
-			t.Errorf(".done lacks %q:\n%s", want, done)
+	// even with the files moved away: what is done is done
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	if out := s.mustCrawl(t, dir); !strings.Contains(out, "0 with 0 pictures, 0 without, 0 failed, 2 done before") {
+		t.Errorf("the second run:\n%s", out)
+	}
+	for _, path := range []string{docPath + "1", docPath + "2", "/img/rahab.jpg"} {
+		if n := s.requests(path); n != 1 {
+			t.Errorf("%s asked for %d times", path, n)
 		}
-	}
-	if out := run(); strings.Contains(out, folder) {
-		t.Errorf("the second run downloaded again:\n%s", out)
 	}
 }
 
-// Through a jw serve, each step runs there and the pictures come here.
-func TestPicturesRemote(t *testing.T) {
-	upstream := httptest.NewServer(picturesMux(t))
-	t.Cleanup(upstream.Close)
+// What a listing lists since the last run is downloaded by the next one, in
+// a category that is new as well, and nothing else is.
+func TestPicturesNewArticles(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.mustCrawl(t, dir)
+	s.mu.Lock()
+	s.docs = append(s.docs, "3")
+	s.article("3", "/img/new.jpg")
+	s.article("4", "/img/newer.jpg")
+	s.own["/en/wol/library/r1/lp-e"] = strings.Replace(s.own["/en/wol/library/r1/lp-e"], "</ul>", `<li class="row card"><a class="cardContainer"
+		href="/en/wol/library/r1/lp-e/all-publications/tracts"><div class="cardLine1">Tracts</div></a></li></ul>`, 1)
+	s.own["/en/wol/library/r1/lp-e/all-publications/tracts"] = `<article id="article"><h1>Tracts</h1><ul class="directory">
+		<li class="row card"><a class="cardContainer" href="` + docPath + `4"><div class="cardLine1">Four</div></a></li></ul></article>`
+	s.mu.Unlock()
+	out := s.mustCrawl(t, dir)
+	wantPicture(t, dir, "3", "new.jpg", "/img/new.jpg")
+	if _, err := os.Stat(filepath.Join(dir, "library", "Tracts", "4", "newer.jpg")); err != nil {
+		t.Errorf("the new category's: %v", err)
+	}
+	if !strings.Contains(out, "Glossary: 1 new") || !strings.Contains(out, "2 with 2 pictures, 0 without, 0 failed, 2 done before") {
+		t.Errorf("output:\n%s", out)
+	}
+	if n := s.requests(docPath + "1"); n != 1 {
+		t.Errorf("an article that was done was asked for %d times", n)
+	}
+}
+
+// A site that is busy, turns the run away or fails for a while costs time,
+// not pictures.
+func TestPicturesTroubleUpstream(t *testing.T) {
+	page := func(n int, w http.ResponseWriter) bool {
+		if n <= 3 {
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, "<html><head><title>Access Denied</title></head><body>no</body></html>")
+		}
+		return n <= 3
+	}
+	for _, path := range []string{"/img/rahab.jpg", docPath + "1", glossaryPath} {
+		for name, set := range map[string]func(*pictureSite){
+			"429":              func(s *pictureSite) { s.failWith(path, 7, 429) },
+			"503, Retry-After": func(s *pictureSite) { s.failWith(path, 1, 503, "Retry-After", "1") },
+			"403":              func(s *pictureSite) { s.failWith(path, 3, 403) },
+			"500":              func(s *pictureSite) { s.failWith(path, 4, 500) },
+			"a page, 200":      func(s *pictureSite) { s.fail[path] = page },
+			"cut short":        func(s *pictureSite) { s.failWith(path, 2, 200, "Content-Length", "999") },
+		} {
+			t.Run(name+" "+path, func(t *testing.T) {
+				t.Parallel()
+				s, dir := newPictureSite(t), t.TempDir()
+				set(s)
+				out := s.mustCrawl(t, dir)
+				wantPicture(t, dir, "1", "rahab.jpg", "/img/rahab.jpg")
+				if !strings.Contains(out, "0 failed") {
+					t.Errorf("output:\n%s", out)
+				}
+			})
+		}
+	}
+}
+
+// A page that is no challenge anyone knows, in place of a picture, is not
+// saved as one either.
+func TestPicturesNoPageForAPicture(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.fail["/img/rahab.jpg"] = func(_ int, w http.ResponseWriter) bool {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, "<html><body>Come back later, there is a lot going on.</body></html>")
+		return true
+	}
+	if out, err := s.crawl(t, dir); err == nil || !strings.Contains(out, "not a picture") {
+		t.Errorf("%v:\n%s", err, out)
+	}
+	if files, _ := filepath.Glob(filepath.Join(dir, "library/*/*/*.jpg")); len(files) > 0 {
+		t.Errorf("saved %v", files)
+	}
+}
+
+// One picture that fails keeps the others neither from being saved nor, when
+// it is tried again, from being let be.
+func TestPicturesOneFails(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.article("1", "/img/a.jpg", "/img/b.jpg", "/img/c.jpg")
+	s.failWith("/img/b.jpg", always, 500)
+	out, err := s.crawl(t, dir)
+	if err == nil || !strings.Contains(out, "1 failed") {
+		t.Fatalf("a failure went unsaid: %v\n%s", err, out)
+	}
+	wantPicture(t, dir, "1", "a.jpg", "/img/a.jpg")
+	wantPicture(t, dir, "1", "c.jpg", "/img/c.jpg")
+	s.mu.Lock()
+	delete(s.fail, "/img/b.jpg")
+	s.mu.Unlock()
+	s.mustCrawl(t, dir)
+	wantPicture(t, dir, "1", "b.jpg", "/img/b.jpg")
+	for path, want := range map[string]int{"/img/a.jpg": 1, "/img/c.jpg": 1, docPath + "1": 1} {
+		if n := s.requests(path); n != want {
+			t.Errorf("%s asked for %d times", path, n)
+		}
+	}
+}
+
+// Pictures of the same name do not take each other's place.
+func TestPicturesSameName(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.article("1", "/img/x/296.jpg", "/img/y/296.jpg")
+	s.mustCrawl(t, dir)
+	wantPicture(t, dir, "1", "296.jpg", "/img/x/296.jpg")
+	wantPicture(t, dir, "1", "296 (2).jpg", "/img/y/296.jpg")
+	meta, _ := os.ReadFile(filepath.Join(dir, "library/Glossary/1/metadata.json"))
+	if !strings.Contains(string(meta), `"file": "296 (2).jpg"`) {
+		t.Errorf("metadata:\n%s", meta)
+	}
+}
+
+// An article that is not there is no failure, and is not asked for each time.
+func TestPicturesNotThere(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.docs = append(s.docs, "9")
+	if out := s.mustCrawl(t, dir); !strings.Contains(out, "0 failed, 1 not there") {
+		t.Errorf("output:\n%s", out)
+	}
+	s.mustCrawl(t, dir)
+	if n := s.requests(docPath + "9"); n != 1 {
+		t.Errorf("asked for %d times", n)
+	}
+	s.mustCrawl(t, dir, "--refresh")
+	if n := s.requests(docPath + "9"); n != 2 {
+		t.Errorf("with --refresh, asked for %d times in all", n)
+	}
+}
+
+// A listing that fails keeps the pass open, and what it listed before stands.
+func TestPicturesListingFails(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.mustCrawl(t, dir)
+	s.mu.Lock()
+	s.docs = append(s.docs, "3")
+	s.article("3", "/img/new.jpg")
+	s.failWith(glossaryPath, always, 500)
+	s.mu.Unlock()
+	if out, err := s.crawl(t, dir); err == nil || !strings.Contains(out, "2 done before") {
+		t.Errorf("%v:\n%s", err, out)
+	}
+	s.mu.Lock()
+	delete(s.fail, glossaryPath)
+	s.mu.Unlock()
+	if out := s.mustCrawl(t, dir); !strings.Contains(out, "1 listings") {
+		t.Errorf("more than the listing that failed was read again:\n%s", out)
+	}
+	wantPicture(t, dir, "3", "new.jpg", "/img/new.jpg")
+}
+
+// Short runs reach the end together, each carrying on where the last stopped.
+func TestPicturesLimit(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.docs = nil
+	for i := range 5 {
+		id := fmt.Sprint(i + 1)
+		s.docs = append(s.docs, id)
+		s.article(id, "/img/"+id+".jpg")
+	}
+	for range 5 {
+		s.mustCrawl(t, dir, "-n", "1")
+	}
+	for i := range 5 {
+		id := fmt.Sprint(i + 1)
+		wantPicture(t, dir, id, id+".jpg", "/img/"+id+".jpg")
+	}
+	if n := s.requests(glossaryPath); n != 1 {
+		t.Errorf("the listing was read %d times in one walk", n)
+	}
+}
+
+// When its time is up a run ends, whatever it waits for, and that is no
+// failure.
+func TestPicturesTimeIsUp(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.failWith("/img/rahab.jpg", 1, 429, "Retry-After", "3600")
+	start := time.Now()
+	out := s.mustCrawl(t, dir, "--for", "1")
+	if took := time.Since(start); took < 900*time.Millisecond || took > 10*time.Second {
+		t.Errorf("ended after %s", took)
+	}
+	if !strings.Contains(out, "the time is up") || !strings.Contains(out, "left alone until") {
+		t.Errorf("output:\n%s", out)
+	}
+	s.mustCrawl(t, dir)
+	wantPicture(t, dir, "1", "rahab.jpg", "/img/rahab.jpg")
+	if n := s.requests(docPath + "1"); n != 1 {
+		t.Errorf("the article's page was asked for %d times", n)
+	}
+}
+
+func TestPicturesQuiet(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	if out := s.mustCrawl(t, dir, "--quiet"); strings.Count(out, "\n") != 1 {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// The folder keeps its language: a cron job has not the reader's locale.
+func TestPicturesLanguage(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.mustCrawl(t, dir)
+	t.Setenv("LC_ALL", "de_DE.UTF-8")
+	if out, err := runLocalCmd(t, s.URL, "pictures", "library", "-d", dir); err != nil || !strings.Contains(out, "2 done before") {
+		t.Errorf("without -l (%v):\n%s", err, out)
+	}
+	if out, err := runLocalCmd(t, s.URL, "-l", "de", "pictures", "library", "-d", dir); err == nil || !strings.Contains(err.Error(), "use another folder") {
+		t.Errorf("another language in the same folder (%v):\n%s", err, out)
+	}
+}
+
+func TestPicturesLocked(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	unlock, err := lockFolder(filepath.Join(dir, lockFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.crawl(t, dir)
+	var ec *exitCodeError
+	if !errors.As(err, &ec) || ec.code != exitBusy {
+		t.Errorf("a second run: %v", err)
+	}
+	unlock()
+	s.mustCrawl(t, dir)
+}
+
+// What a version before the journal finished stays finished.
+func TestPicturesImportsDone(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, doneFile), []byte("jw article 1\njw library all-publications/glossary\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := s.mustCrawl(t, dir); !strings.Contains(out, "0 with 0 pictures, 1 without, 0 failed, 1 done before") {
+		t.Errorf("output:\n%s", out)
+	}
+	if n := s.requests(docPath + "1"); n != 0 {
+		t.Errorf("a finished article was asked for")
+	}
+}
+
+// A gallery is added to: every walk lists it, and downloads its new pictures
+// alone, their pages read once.
+func TestPicturesGallery(t *testing.T) {
+	var mu sync.Mutex
+	hits := map[string]int{}
+	tiles := []string{"501"}
+	mux := bookDocsMux(t)
+	front := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodGet {
+			hits[r.URL.Path]++
+		}
+		item := strings.TrimPrefix(r.URL.Path, "/de/wol/gallery/r10/lp-x/nwtsty/40/")
+		switch {
+		case r.URL.Path == "/de/wol/gallery/r10/lp-x/nwtsty/40":
+			fmt.Fprint(w, `<html><body><div class="gallery"><h1>Matthew</h1><ul class="grid"><li class="chapterItem"><h2 class="chapterTitle">Matthew 1</h2></li>`)
+			for _, id := range tiles {
+				fmt.Fprintf(w, `<li class="tile"><a href="/de/wol/gallery/r10/lp-x/nwtsty/40/%s" class="galleryItem"><img src="/t" data-img-large-src="/img/%s.jpg"/></a><span class="title">T%s</span></li>`, id, id, id)
+			}
+			fmt.Fprint(w, `</ul></div></body></html>`)
+		case item != r.URL.Path:
+			if item == "502" && hits[r.URL.Path] <= 2 {
+				w.WriteHeader(503)
+				return
+			}
+			fmt.Fprintf(w, `<html><body><div class="gallerySelectedItem"><div class="mediaTitle"><h2>T%s</h2></div><div class="mediaContent"><img src="/img/%s.jpg"/></div>
+				<div class="mediaCaption"><div class="captionWrapper"><div>All about %s</div></div></div></div></body></html>`, item, item, item)
+		case strings.HasPrefix(r.URL.Path, "/img/"):
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Write([]byte("JPEG"))
+		default:
+			mux.ServeHTTP(w, r)
+		}
+	})
+	up := httptest.NewServer(front)
+	t.Cleanup(up.Close)
 	dir := t.TempDir()
-	out, err := runRemoteCmd(t, upstream.URL, "-l", "en", "pictures", "library", "-d", dir)
+	run := func() string {
+		t.Helper()
+		out, err := runLocalCmd(t, up.URL, "--cache-ttl", "0", "-l", "en", "pictures", "bible", "-d", dir)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return out
+	}
+	run()
+	mu.Lock()
+	tiles = append(tiles, "502")
+	mu.Unlock()
+	if out := run(); !strings.Contains(out, "1 with 1 pictures") {
+		t.Errorf("the added picture:\n%s", out)
+	}
+	run()
+	folders, _ := filepath.Glob(filepath.Join(dir, "bible", "40 *"))
+	if len(folders) != 1 {
+		t.Fatalf("folders %v", folders)
+	}
+	meta, _ := os.ReadFile(filepath.Join(folders[0], "metadata.json"))
+	for _, id := range tiles {
+		if _, err := os.Stat(filepath.Join(folders[0], id+".jpg")); err != nil {
+			t.Error(err)
+		}
+		if !strings.Contains(string(meta), "All about "+id) || !strings.Contains(string(meta), `"file": "`+id+`.jpg"`) {
+			t.Errorf("metadata lacks %s:\n%s", id, meta)
+		}
+		if n := hits["/img/"+id+".jpg"]; n != 1 {
+			t.Errorf("picture %s downloaded %d times", id, n)
+		}
+	}
+	if n := hits["/de/wol/gallery/r10/lp-x/nwtsty/40/501"]; n != 1 {
+		t.Errorf("a picture's page was read %d times", n)
+	}
+}
+
+// Through a jw serve, each step runs there and the pictures come here; what
+// is in trouble is asked for again from here.
+func TestPicturesRemote(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.article("1", "/img/a.jpg", "/img/b.jpg")
+	s.failWith(docPath+"1", 2, 500)
+	s.failWith("/img/a.jpg", 3, 429)
+	out, err := runRemoteCmd(t, s.URL, "-l", "en", "pictures", "library", "-d", dir)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	folder := filepath.Join(dir, "library", "Glossary", "2024361")
-	if _, err := os.Stat(filepath.Join(folder, "rahab.jpg")); err != nil {
-		t.Errorf("picture not downloaded: %v\n%s", err, out)
-	}
+	wantPicture(t, dir, "1", "a.jpg", "/img/a.jpg")
+	wantPicture(t, dir, "1", "b.jpg", "/img/b.jpg")
 	// the listing comes from the server, the file name from here
-	if meta, _ := os.ReadFile(filepath.Join(folder, "metadata.json")); !strings.Contains(string(meta), `"file": "rahab.jpg"`) {
+	if meta, _ := os.ReadFile(filepath.Join(dir, "library/Glossary/1/metadata.json")); !strings.Contains(string(meta), `"file": "a.jpg"`) {
 		t.Errorf("metadata names no file:\n%s", meta)
+	}
+}
+
+// A journal cut short in its last line is read up to it and written on, and
+// one that is mostly outdated is written anew with nothing lost.
+func TestPictureState(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, stateFile)
+	open := func() *pictureState {
+		t.Helper()
+		s, err := openPictureState(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	s.setLanguage("X")
+	pass := s.startPass("library", false)
+	rows := []listedRow{{Title: "A", Command: "jw article 1"}}
+	s.listed("jw library", rows)
+	s.picture("jw article 1", "library/1", "http://x/a.jpg", "a.jpg")
+	s.itemDone("jw article 1", "library/1")
+	for range compactFrom * 3 {
+		s.itemFailed("jw article 2", "library/2", false)
+	}
+	s.listingFailed("jw library")
+	s.close()
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	_, _ = f.WriteString(`{"k":"item","c":"jw article 3","s":"do`)
+	f.Close()
+
+	check := func(s *pictureState) {
+		t.Helper()
+		it := s.item("jw article 1")
+		if s.language() != "X" || s.startPass("library", false) != pass || it.Status != itemDone || it.Dir != "library/1" ||
+			it.Pictures["http://x/a.jpg"] != "a.jpg" || s.item("jw article 2").Fails != compactFrom*3 || s.item("jw article 3").Status != "" {
+			t.Errorf("read back as %+v", s)
+		}
+		if l := s.listing("jw library"); l.Fails != 1 || l.At == 0 || !slices.Equal(l.Rows, rows) {
+			t.Errorf("listing %+v", l)
+		}
+	}
+	s = open()
+	check(s)
+	if b, _ := os.ReadFile(path); bytes.Count(b, []byte("\n")) > 10 {
+		t.Errorf("not compacted: %d bytes", len(b))
+	}
+	s.close()
+	f, _ = os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	_, _ = f.WriteString(`{"k":"item","c":"jw article 3","s":"do`)
+	f.Close()
+	s = open()
+	s.itemDone("jw article 4", "")
+	s.close()
+	s = open()
+	defer s.close()
+	check(s)
+	if s.item("jw article 4").Status != itemDone {
+		t.Error("the line after one cut short is lost")
+	}
+}
+
+func TestEndOfRun(t *testing.T) {
+	now := time.Date(2026, 12, 31, 23, 0, 0, 0, time.Local)
+	for _, c := range []struct {
+		span, until string
+		want        time.Time
+	}{
+		{"", "", time.Time{}},
+		{"3600", "", now.Add(time.Hour)},
+		{"1h30m", "", now.Add(90 * time.Minute)},
+		{"", "06:00", time.Date(2027, 1, 1, 6, 0, 0, 0, time.Local)},
+		{"", "23:30", now.Add(30 * time.Minute)},
+		{"60", "23:30", now.Add(time.Minute)},
+		{"2h", "23:30", now.Add(30 * time.Minute)},
+		{"", "2027-01-02 05:00", time.Date(2027, 1, 2, 5, 0, 0, 0, time.Local)},
+	} {
+		if got, err := endOfRun(now, c.span, c.until); err != nil || !got.Equal(c.want) {
+			t.Errorf("--for %q --until %q: %v, %v, want %v", c.span, c.until, got, err, c.want)
+		}
+	}
+	for _, c := range [][2]string{{"0", ""}, {"-5", ""}, {"soon", ""}, {"", "25:00"}, {"", "2026-01-01 05:00"}} {
+		if got, err := endOfRun(now, c[0], c[1]); err == nil {
+			t.Errorf("--for %q --until %q: %v", c[0], c[1], got)
+		}
 	}
 }
 

@@ -427,6 +427,10 @@ func (c *Client) getHTMLChecked(ctx context.Context, rawURL string, check func(*
 		// not the page: the proxy that gave it, if one did, is not asked
 		// for its host again for a while
 		c.rejectVia(rawURL, f.via)
+		// nor is one kept before used again
+		if f.id != "" && !f.pending {
+			c.responses.removeEntry(f.id)
+		}
 		return nil, f.via, err
 	}
 	c.keep(ctx, f)

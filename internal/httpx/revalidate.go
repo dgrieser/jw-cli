@@ -2,6 +2,8 @@ package httpx
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -28,6 +30,12 @@ type fetched struct {
 // reads of the same request share one lookup, and with it one request
 // upstream.
 func (c *Client) read(ctx context.Context, rawURL string, hdr http.Header) (*fetched, error) {
+	if dir := archiveOf(ctx); dir != "" {
+		if body, ok := loadArchived(dir, rawURL); ok {
+			c.verbose("GET %s (archived)", rawURL)
+			return &fetched{body: body}, nil
+		}
+	}
 	key := c.responseKey(rawURL, hdr)
 	if key == "" {
 		body, resp, err := c.download(ctx, rawURL, hdr)
@@ -80,6 +88,13 @@ func (c *Client) read(ctx context.Context, rawURL string, hdr http.Header) (*fet
 
 // keep stores a new body once its caller has accepted it.
 func (c *Client) keep(ctx context.Context, f *fetched) {
+	// a page kept in an archive is not kept in the cache as well, where a
+	// crawl would push out what the reader reads
+	if dir := archiveOf(ctx); dir != "" && f.e.URL != "" {
+		if saveArchived(dir, f.e.URL, f.body) == nil {
+			return
+		}
+	}
 	if f.id == "" || !f.pending {
 		return
 	}
@@ -195,7 +210,9 @@ func (c *Client) pendingBody(id string, e entry, body []byte, resp *http.Respons
 // is one whose host failed lately.
 func (c *Client) refresh(ctx context.Context, id string, e entry, body []byte) (*fetched, error) {
 	stale := &fetched{body: body, id: id, e: e}
-	if (c.backingOff(id, e) && !c.relayUp(e.URL)) || c.unreachable(e.URL) {
+	// a crawl waits for the answer instead
+	patient := patienceOf(ctx) != nil
+	if !patient && ((c.backingOff(id, e) && !c.relayUp(e.URL)) || c.unreachable(e.URL)) {
 		c.verbose("GET %s (cached, upstream unavailable)", e.URL)
 		return stale, nil
 	}
@@ -212,6 +229,8 @@ func (c *Client) refresh(ctx context.Context, id string, e entry, body []byte) (
 			// a HEAD the server does not answer says nothing; if the GET
 			// below succeeds, it never will
 			head, noHead = nil, true
+		case herr != nil && patient:
+			return nil, herr
 		case herr != nil || unavailable(head.StatusCode):
 			c.backOff(id, e, body)
 			c.verbose("GET %s (cached, upstream unavailable)", e.URL)
@@ -236,6 +255,9 @@ func (c *Client) refresh(ctx context.Context, id string, e entry, body []byte) (
 			c.responses.removeEntry(id)
 			return nil, err
 		}
+	}
+	if err != nil && patient {
+		return nil, err
 	}
 	if err != nil {
 		c.backOff(id, e, body)
@@ -402,8 +424,21 @@ func (c *Client) Head(ctx context.Context, rawURL string, hdr http.Header) (*htt
 	return resp, nil
 }
 
-// download GETs a body whole.
+// download GETs a body whole; one that breaks off is asked for again.
 func (c *Client) download(ctx context.Context, rawURL string, hdr http.Header) ([]byte, *http.Response, error) {
+	for try := 0; ; try++ {
+		body, resp, err := c.downloadOnce(ctx, rawURL, hdr)
+		if err == nil || !errors.Is(err, errBroken) || hasKept(ctx) && patienceOf(ctx) == nil || !c.AskAgain(ctx, try) {
+			return body, resp, err
+		}
+		c.verbose("GET %s (%v, asking again)", rawURL, err)
+	}
+}
+
+// errBroken is a body that broke off on its way.
+var errBroken = errors.New("the answer broke off")
+
+func (c *Client) downloadOnce(ctx context.Context, rawURL string, hdr http.Header) ([]byte, *http.Response, error) {
 	resp, err := c.Get(ctx, rawURL, hdr)
 	if err != nil {
 		return nil, nil, err
@@ -411,7 +446,14 @@ func (c *Client) download(ctx context.Context, rawURL string, hdr http.Header) (
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("GET %s: %w: %w", rawURL, errBroken, err)
+	}
+	// never taken for the page, nor kept as it: what is kept is used for as
+	// long as the cache holds it, after the site has let the reader through
+	if len(body) < challengePeek && isHTML(body) {
+		if reason := challenge(body); reason != "" {
+			return nil, nil, &BlockedError{URL: rawURL, Reason: reason}
+		}
 	}
 	return body, resp, nil
 }

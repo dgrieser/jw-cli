@@ -227,7 +227,13 @@ func downloadFile(ctx context.Context, a *app.App, d remote.Download) error {
 		a.Capture.Add(remote.Event{Kind: remote.KindDownload, Download: &d})
 		return nil
 	}
-	path, err := downloadURL(ctx, a, d.URL, d.Checksum, d.Size, d.Dir, d.Name)
+	if d.Image {
+		// saved already, for another row of the listing or by an earlier run
+		if _, ok := a.Downloaded(d.URL); ok {
+			return nil
+		}
+	}
+	path, err := downloadURL(ctx, a, d)
 	if err != nil {
 		if d.Wrap != "" {
 			return fmt.Errorf("%s: %w", d.Wrap, err)
@@ -242,9 +248,12 @@ func downloadFile(ctx context.Context, a *app.App, d remote.Download) error {
 }
 
 // downloadURL runs one download job with a progress bar on stderr.
-func downloadURL(ctx context.Context, a *app.App, url, checksum string, size int64, dir, name string) (string, error) {
-	job := download.Job{URL: url, Dir: dir, Filename: name, Checksum: checksum, Size: size}
-	return download.Run(ctx, a.HTTP(), job, cliProgress(a.Stderr, name, a.Text().DownloadingLabel))
+func downloadURL(ctx context.Context, a *app.App, d remote.Download) (string, error) {
+	job := download.Job{URL: d.URL, Dir: d.Dir, Filename: d.Name, Checksum: d.Checksum, Size: d.Size, Image: d.Image}
+	if d.Image {
+		job.Taken = func(name string) bool { return a.NameTaken(d.URL, name) }
+	}
+	return download.Run(ctx, a.HTTP(), job, cliProgress(a.Stderr, d.Name, a.Text().DownloadingLabel))
 }
 
 func cliProgress(w io.Writer, desc, fallback string) download.Progress {

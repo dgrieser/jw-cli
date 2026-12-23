@@ -328,7 +328,7 @@ func (c *Client) MediaItem(ctx context.Context, lang, lank string) (model.MediaI
 	var resp struct {
 		Media []wireMediaItem `json:"media"`
 	}
-	if err := c.hc.GetJSON(ctx, u, nil, &resp); err != nil {
+	if err := c.hc.GetJSON(httpx.Fixed(ctx), u, nil, &resp); err != nil {
 		return model.MediaItem{}, err
 	}
 	if len(resp.Media) == 0 {
