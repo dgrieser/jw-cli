@@ -55,7 +55,11 @@ func (f *imageFlags) write(ctx context.Context, a *app.App, pictures []model.Res
 		// one that fails keeps neither the others nor the listing back
 		var failed []error
 		for _, p := range files {
-			err := downloadFile(ctx, a, remote.Download{URL: p.FileURL, Checksum: p.Checksum, Size: p.Filesize, Dir: f.dir, Image: p.Kind == "image"})
+			d := remote.Download{URL: p.FileURL, Checksum: p.Checksum, Size: p.Filesize, Dir: f.dir, Image: p.Kind == "image"}
+			if p.Picture != nil {
+				d.Role = p.Picture.Role
+			}
+			err := downloadFile(ctx, a, d)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -73,6 +77,17 @@ func (f *imageFlags) write(ctx context.Context, a *app.App, pictures []model.Res
 	}
 	rs := results.ResultSet{Kind: kind, Query: query, Items: pictures, Detail: f.meta}
 	return writeListing(a, rs, header)
+}
+
+// writeMedia is write for the thumbnails and covers of a media item.
+func (f *imageFlags) writeMedia(ctx context.Context, a *app.App, item model.MediaItem) error {
+	pictures, err := a.Service().MediaPictures(ctx, item)
+	// a listing makes do with the size the library names; a download is not
+	// to settle for it because the site was busy
+	if err != nil && f.download {
+		return err
+	}
+	return f.write(ctx, a, pictures, "media-images", item.LANK, item.Title)
 }
 
 // noPicturesError is what --download-images answers for something without

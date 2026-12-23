@@ -16,8 +16,8 @@ import (
 // Picture is what a picture file is, measured from the file rather than taken
 // from what a page says of it (ImageMeta).
 type Picture struct {
-	// Role is what the picture is for: RoleIllustration, RoleGallery or
-	// RoleCover.
+	// Role is what the picture is for: RoleIllustration, RoleTeaser,
+	// RoleGallery or RoleCover.
 	Role string `json:"role,omitempty"`
 	// Size and Shape sort the pixel size; empty where it cannot be read (an
 	// SVG has none).
@@ -32,6 +32,7 @@ type Picture struct {
 // says which of the three it is.
 const (
 	RoleIllustration = "illustration" // in an article
+	RoleTeaser       = "teaser"       // of another article, on jw.org
 	RoleGallery      = "gallery"      // of the study bible
 	RoleCover        = "cover"        // of a video or a recording
 
@@ -47,7 +48,7 @@ const (
 )
 
 var (
-	PictureRoles  = []string{RoleIllustration, RoleGallery, RoleCover}
+	PictureRoles  = []string{RoleIllustration, RoleTeaser, RoleGallery, RoleCover}
 	PictureSizes  = []string{SizeThumbnail, SizeSmall, SizeMedium, SizeLarge}
 	PictureShapes = []string{ShapeSquare, ShapeLandscape, ShapePortrait, ShapePanorama}
 )

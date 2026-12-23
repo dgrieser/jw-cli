@@ -31,6 +31,10 @@ const (
 	doneFile = ".done"
 
 	stateVersion = 1
+	// itemRev is what being done means: 1 since square covers come in their
+	// largest size and the pictures of other articles are told apart. See
+	// pictureWalk.outdated.
+	itemRev = 1
 	// syncEvery bounds what a power cut can take
 	syncEvery = 10 * time.Second
 	// compactFrom is how many lines a journal has before it is worth it
@@ -72,6 +76,8 @@ type stateLine struct {
 	Picture *model.Picture `json:"p,omitempty"`
 	// Measured heads a folder whose metadata says what each file is.
 	Measured bool `json:"measured,omitempty"`
+	// Rev is the itemRev an item was done with.
+	Rev int `json:"r,omitempty"`
 }
 
 type walkState struct {
@@ -91,6 +97,7 @@ type itemState struct {
 	Dir      string
 	Fails    int
 	Gone     bool
+	Rev      int
 	Pictures map[string]string        // by URL, the file's name
 	Skipped  map[string]model.Picture // by URL, those left out
 }
@@ -205,13 +212,18 @@ func (s *pictureState) apply(l stateLine) {
 		s.lists[l.Command] = st
 	case "item":
 		it := s.items[l.Command]
-		it.Status, it.At, it.Fails, it.Gone = l.Status, l.At, l.Fails, l.Gone
+		it.Status, it.At, it.Fails, it.Gone, it.Rev = l.Status, l.At, l.Fails, l.Gone, l.Rev
 		if l.Dir != "" {
 			it.Dir = l.Dir
 		}
 		s.items[l.Command] = it
 	case "picture":
 		it := s.items[l.Command]
+		if l.File == "" { // not one of the item's any more
+			delete(it.Pictures, l.URL)
+			delete(it.Skipped, l.URL)
+			return
+		}
 		if it.Pictures == nil {
 			it.Pictures = map[string]string{}
 		}
@@ -279,7 +291,7 @@ func (s *pictureState) rewrite(path string) (err error) {
 			put(stateLine{Kind: "skip", Command: c, URL: u, Picture: &p})
 		}
 		if it.Status != "" {
-			put(stateLine{Kind: "item", Command: c, Status: it.Status, At: it.At, Dir: it.Dir, Fails: it.Fails, Gone: it.Gone})
+			put(stateLine{Kind: "item", Command: c, Status: it.Status, At: it.At, Dir: it.Dir, Fails: it.Fails, Gone: it.Gone, Rev: it.Rev})
 		}
 	}
 	if err != nil {
@@ -413,6 +425,13 @@ func (s *pictureState) picture(command, dir, url, file string) {
 	s.note(stateLine{Kind: "picture", Command: command, Dir: dir, URL: url, File: file})
 }
 
+// forget notes that a picture is not one of the item's any more.
+func (s *pictureState) forget(command, url string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.note(stateLine{Kind: "picture", Command: command, URL: url})
+}
+
 func (s *pictureState) skipped(command, url string, p model.Picture) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -422,7 +441,7 @@ func (s *pictureState) skipped(command, url string, p model.Picture) {
 func (s *pictureState) itemDone(command, dir string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.note(stateLine{Kind: "item", Command: command, Status: itemDone, Dir: dir, At: time.Now().UnixNano()})
+	s.note(stateLine{Kind: "item", Command: command, Status: itemDone, Dir: dir, At: time.Now().UnixNano(), Rev: itemRev})
 }
 
 func (s *pictureState) itemFailed(command, dir string, gone bool) {

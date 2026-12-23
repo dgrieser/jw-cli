@@ -21,6 +21,10 @@ import (
 // it too (see render.cardDecoration).
 const cardThumbnail = ".cardThumbnail"
 
+// teaser holds the picture of another article on a jw.org page: in "You May
+// Also Like" under an article, and all over the pages that lead to articles.
+const teaser = ".synopsis, .youMayAlsoLike"
+
 // Images collects figure/inline images with their metadata from sel: caption,
 // alt text, the rights line the site prints beside the picture, and the pixel
 // size when the markup states it. Relative sources are absolutized against
@@ -31,13 +35,18 @@ const cardThumbnail = ".cardThumbnail"
 func Images(sel *goquery.Selection, base string) []model.MediaAsset {
 	var out []model.MediaAsset
 	var nodes []*goquery.Selection // the element of each image, for its context
-	seen := map[string]bool{}
+	seen := map[string]int{}       // by URL, where in out
 	add := func(s *goquery.Selection, src, alt string) {
 		src = absolutize(src, base)
-		if src == "" || seen[src] {
+		if src == "" {
 			return
 		}
-		seen[src] = true
+		announces := s.Closest(teaser).Length() > 0
+		if i, ok := seen[src]; ok {
+			out[i].Teaser = out[i].Teaser && announces
+			return
+		}
+		seen[src] = len(out)
 		w, h := dimensionsOf(s)
 		nodes = append(nodes, s)
 		out = append(out, model.MediaAsset{
@@ -47,6 +56,7 @@ func Images(sel *goquery.Selection, base string) []model.MediaAsset {
 			Credit:  creditFor(s),
 			Width:   w,
 			Height:  h,
+			Teaser:  announces,
 		})
 	}
 	// responsive spans first: they carry the largest renditions

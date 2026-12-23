@@ -577,7 +577,7 @@ listed. Each line is written as soon as it is so, so a run can be stopped
 
 | | |
 |---|---|
-| `role` | `illustration` (an article's), `gallery` (the study bible's), `cover` (a video's or recording's) |
+| `role` | `illustration` (an article's own), `teaser` (another article's, on a page of jw.org: "You May Also Like"), `gallery` (the study bible's), `cover` (a video's or recording's) |
 | `size` | by the longer side: `thumbnail` (below 300 pixels), `small` (below 800), `medium` (below 1600), `large` |
 | `shape` | `square`, `landscape`, `portrait`, `panorama` (more than 2.2 times as wide as high) |
 
@@ -593,6 +593,12 @@ fetched as its pixel size takes; its row stays, with `skipped`. The choice is
 the run's, not the folder's: give `--skip` every time, for a later run without
 it downloads what was left out. What is downloaded already stays. Folders of an
 earlier version are measured once, from the files.
+
+Teasers are left out as if by `--skip teaser`, unless `--teasers` is given.
+
+Square covers are saved in the largest size there is: 600 pixels, though the
+library names only the one of 224. One that an earlier version saved small is
+replaced, once.
 
 **It takes its time.** Each host is asked `--rate` (5) times a second at most.
 One that says it is busy (429, 503, a bot protection's page) or fails three

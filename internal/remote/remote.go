@@ -91,6 +91,8 @@ type Download struct {
 	// Image says a picture is expected; one that fails does not keep the
 	// others, or their listing, from being fetched.
 	Image bool `json:"image,omitempty"`
+	// Role is the picture's (model.Picture), where its listing does not say.
+	Role string `json:"role,omitempty"`
 }
 
 // Response is what the command did, and how it ended.

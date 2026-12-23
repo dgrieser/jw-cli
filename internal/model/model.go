@@ -463,6 +463,9 @@ type MediaAsset struct {
 	// Context is the text the picture illustrates: the paragraph its caption
 	// points to ("See paragraph 3"), else the paragraphs around it.
 	Context string `json:"context,omitempty"`
+	// Teaser is a picture that announces another article ("You May Also
+	// Like"), not one of the document's own.
+	Teaser bool `json:"teaser,omitempty"`
 }
 
 // Meta condenses the asset's metadata into the record a listing row carries.

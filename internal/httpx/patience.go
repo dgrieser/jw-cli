@@ -356,6 +356,9 @@ func (c *Client) sendPatient(ctx context.Context, p *Patience, method, rawURL st
 		status := resp.StatusCode
 		resp, reason := blocked(resp, nil)
 		switch {
+		case ctx.Value(fileKey{}) != nil && notStored(resp):
+			out = resp
+			return Attempt{}
 		case reason == "" && !unavailable(status),
 			// a HEAD refused is settled by the GET that follows it
 			method == http.MethodHead && (status == http.StatusForbidden || status == http.StatusAccepted):
@@ -397,7 +400,40 @@ func retryAfter(h http.Header) time.Duration {
 // GetFile GETs a file, whatever the status it is answered with, asking again
 // as a read does when the server is busy or fails. The caller closes the body.
 func (c *Client) GetFile(ctx context.Context, rawURL string, hdr http.Header) (*http.Response, error) {
-	return c.sendDirect(ctx, http.MethodGet, rawURL, hdr)
+	resp, err := c.sendDirect(context.WithValue(ctx, fileKey{}, true), http.MethodGet, rawURL, hdr)
+	if err == nil && notStored(resp) {
+		resp.StatusCode, resp.Status = http.StatusNotFound, "404 Not Found"
+	}
+	return resp, err
+}
+
+// fileKey marks the request of a file (GetFile).
+type fileKey struct{}
+
+// notStored reports an answer of the storage the CDN's files are in that the
+// file is not there: S3 refuses (403) what it does not have, to who may not
+// list it, where a bot protection refuses with a page.
+func notStored(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusForbidden && resp.Header.Get("Server") == "AmazonS3" &&
+		strings.HasPrefix(resp.Header.Get("Content-Type"), "application/xml")
+}
+
+// HasFile asks whether there is a file at rawURL, without fetching it. An
+// error is an answer that does not say.
+func (c *Client) HasFile(ctx context.Context, rawURL string) (bool, error) {
+	resp, err := c.sendDirect(ctx, http.MethodHead, rawURL, nil)
+	if err != nil {
+		return false, err
+	}
+	resp.Body.Close()
+	err = &StatusError{URL: rawURL, StatusCode: resp.StatusCode}
+	switch {
+	case resp.StatusCode/100 == 2:
+		return true, nil
+	case notStored(resp), IsGone(err):
+		return false, nil
+	}
+	return false, err
 }
 
 // AskAgain waits before a file that arrived broken is asked for again, after

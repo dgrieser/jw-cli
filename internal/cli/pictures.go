@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -81,6 +83,7 @@ func newPicturesCmd(a *app.App) *cobra.Command {
 		runFor   string
 		runUntil string
 		skip     []string
+		teasers  bool
 	)
 	cmd := &cobra.Command{
 		Use:   "pictures [bible|library|media|site ...]",
@@ -118,13 +121,16 @@ the end of the run and by the next ones.
 commas or the flag again:
 
   role      illustration (articles), gallery (the study bible), cover (media)
+            and teaser: the pictures of other articles on a page of jw.org
+            ("You May Also Like"), always left out but with --teasers
   size      thumbnail (the longer side below 300 pixels), small (below 800),
             medium (below 1600), large
   shape     square, landscape, portrait, panorama
 
 One that any of the words fits is left out; of it, only as much is fetched as
 its pixel size takes. What a run left out is remembered, and downloaded by a
-later run that does not skip it. What is here already stays.
+later run that does not skip it. What is here already stays; only a cover that
+comes in a larger size than an earlier version saved is replaced by that.
 
 One folder holds one language, which it remembers too: a run without -l
 carries on in it. Two runs into the same folder do not get in each other's
@@ -161,6 +167,9 @@ Examples:
 			}
 			if args = partsLeft(args, skip); len(args) == 0 {
 				return fmt.Errorf("--skip %s leaves nothing to download", strings.Join(skip, ","))
+			}
+			if !teasers {
+				skip = append(skip, model.RoleTeaser)
 			}
 			end, err := endOfRun(time.Now(), runFor, runUntil)
 			if err != nil {
@@ -242,6 +251,7 @@ Examples:
 	fl.StringVar(&runUntil, "until", "", "stop at this time: 06:00 (the next one), or 2006-01-02 06:00")
 	fl.BoolVar(&refresh, "refresh", false, "start over now: check every listing, and what failed, again")
 	fl.StringSliceVar(&skip, "skip", nil, "leave out pictures of these roles, sizes or shapes: "+strings.Join(pictureWords(), ", "))
+	fl.BoolVar(&teasers, "teasers", false, "download the pictures of other articles on jw.org's pages too")
 	fl.BoolVarP(&quiet, "quiet", "q", false, "write only what failed and the summary, for a cron job")
 	return cmd
 }
@@ -553,7 +563,7 @@ func (w *pictureWalk) branch(command string, trail []string) bool {
 			continue
 		case isBranch(r.Command):
 			below = append(below, r)
-		case slices.Contains(w.skip, itemRole(r.Command)):
+		case w.skipsItem(r.Command):
 			// not done, nor noted: a run that wants them finds them so
 		case !w.due(r.Command):
 			w.progress.update(func(p *pictureProgress) { p.before++ })
@@ -569,6 +579,14 @@ func (w *pictureWalk) branch(command string, trail []string) bool {
 		}
 	}
 	return listed
+}
+
+// skipsItem reports whether no picture an item can have is wanted.
+func (w *pictureWalk) skipsItem(command string) bool {
+	role := itemRole(command)
+	return slices.Contains(w.skip, role) &&
+		// an article of jw.org has those of others too
+		(role != model.RoleIllustration || slices.Contains(w.skip, model.RoleTeaser))
 }
 
 // each does the items, as many at once as there are workers.
@@ -665,11 +683,38 @@ func (w *pictureWalk) due(command string) bool {
 				return true
 			}
 		}
-		return strings.HasPrefix(command, galleryCommand) && it.At < w.pass
+		return strings.HasPrefix(command, galleryCommand) && it.At < w.pass || w.outdated(command, it)
 	case itemFailed:
 		return w.refresh || time.Since(time.Unix(0, it.At)) >= retryAfterFailures(it.Fails, it.Gone)
 	}
 	return true
+}
+
+// outdated reports whether an item was done by a version that did less, and
+// is to be gone over once more: a square cover may come in a larger size, and
+// an article of jw.org's own pictures were not told from those of others. The
+// latter takes the page kept with it, so that nothing is asked for.
+func (w *pictureWalk) outdated(command string, it itemState) bool {
+	switch {
+	case it.Rev >= itemRev:
+		return false
+	case itemRole(command) == model.RoleCover:
+		// taken over from a version that kept no list of its pictures
+		if it.At == 1 {
+			return true
+		}
+		for _, urls := range []iter.Seq[string]{maps.Keys(it.Pictures), maps.Keys(it.Skipped)} {
+			for u := range urls {
+				if len(service.LargerSquares(u)) > 0 {
+					return true
+				}
+			}
+		}
+	case strings.HasPrefix(command, "jw article http") && len(it.Pictures) > 0 && !w.a.Remote():
+		pages, _ := filepath.Glob(filepath.Join(w.dir, filepath.FromSlash(it.Dir), pagesDir, "*.gz"))
+		return len(pages) > 0
+	}
+	return false
 }
 
 // retryAfterFailures is how long an item that failed so often is let be.
@@ -765,6 +810,17 @@ func (w *pictureWalk) item(it pictureItem) {
 	if _, serr := os.Stat(meta); serr == nil {
 		if rerr := replaceMetadata(filepath.Join(folder, metadataFile), meta, err == nil, time.Now()); rerr != nil {
 			err = errors.Join(err, rerr)
+		} else {
+			w.dropReplaced(it.Command, folder, have)
+		}
+	}
+	if err == nil {
+		// one left out before that is wanted now, and was not to be had: the
+		// item has it no more
+		for url, p := range kept.Skipped {
+			if _, ok := have[url]; !ok && !p.Is(w.skip) {
+				w.state.forget(it.Command, url)
+			}
 		}
 	}
 	if len(have) == 0 {
@@ -801,10 +857,28 @@ func (w *pictureWalk) item(it pictureItem) {
 	}
 }
 
+// dropReplaced removes the square covers that are here in a larger size too.
+func (w *pictureWalk) dropReplaced(command, folder string, have map[string]string) {
+	for url, path := range maps.Clone(have) {
+		for _, larger := range service.LargerSquares(url) {
+			if _, ok := have[larger]; !ok {
+				continue
+			}
+			if err := os.Remove(filepath.Join(folder, filepath.Base(path))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				w.say(w.a.Stderr, "%v\n", err)
+			}
+			w.state.forget(command, url)
+			delete(have, url)
+			break
+		}
+	}
+}
+
 // replaceMetadata puts the metadata at next in the place of that at path,
 // along with the rows of pictures saved before that are not listed any more:
 // the files are still there, and so is what was known about them. Where all
-// of the item was read, those are marked as removed.
+// of the item was read, those are marked as removed. A square cover saved in a
+// larger size now has the row of that.
 func replaceMetadata(path, next string, whole bool, now time.Time) error {
 	var old, rs results.ResultSet
 	b, err := os.ReadFile(path)
@@ -822,19 +896,29 @@ func replaceMetadata(path, next string, whole bool, now time.Time) error {
 		was[r.FileURL] = r
 	}
 	listed := map[string]bool{}
+	saved := map[string]bool{}
 	kept := false
 	for i, r := range rs.Items {
-		listed[r.FileURL] = true
+		listed[r.FileURL], saved[r.FileURL] = true, r.File != ""
 		// what a file was that has gone elsewhere since
-		if p := was[r.FileURL].Picture; r.Picture == nil && r.File != "" && p != nil {
-			rs.Items[i].Picture, kept = p, true
+		if p := was[r.FileURL].Picture; (r.Picture == nil || r.Picture.Bytes == 0) && r.File != "" && p != nil {
+			measured := *p
+			if r.Picture != nil {
+				measured.Role = r.Picture.Role
+			}
+			rs.Items[i].Picture, kept = &measured, true
 		}
 	}
 	for _, r := range old.Items {
 		if r.File == "" || listed[r.FileURL] {
 			continue
 		}
-		if whole && r.RemovedSince == "" {
+		larger := service.LargerSquares(r.FileURL)
+		if slices.ContainsFunc(larger, func(u string) bool { return saved[u] }) {
+			kept = true
+			continue
+		}
+		if whole && r.RemovedSince == "" && !slices.ContainsFunc(larger, func(u string) bool { return listed[u] }) {
 			r.RemovedSince = now.UTC().Format(time.RFC3339)
 		}
 		r.Index = len(rs.Items) + 1
@@ -919,14 +1003,14 @@ func picturesHere(folder string, kept itemState) map[string]string {
 		}
 		have[url] = path
 	}
-	if len(have) > 0 || kept.Status != itemDone {
+	if kept.Status != itemDone {
 		return have
 	}
 	// done by a version that kept no list of them: the metadata names them
 	var rs results.ResultSet
 	if b, err := os.ReadFile(filepath.Join(folder, metadataFile)); err == nil && json.Unmarshal(b, &rs) == nil {
 		for _, r := range rs.Items {
-			if r.File != "" && r.FileURL != "" {
+			if _, ok := have[r.FileURL]; !ok && r.File != "" && r.FileURL != "" {
 				have[r.FileURL] = filepath.Join(folder, r.File)
 			}
 		}

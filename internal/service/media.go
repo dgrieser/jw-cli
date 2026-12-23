@@ -1,9 +1,12 @@
 package service
 
 import (
+	"context"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
+	"strings"
 
 	"github.com/dgrieser/jw-cli/internal/model"
 )
@@ -55,11 +58,11 @@ func BestImage(images map[string]map[string]string) string {
 // imageSizes are the mediator's sizes of a picture, largest first.
 var imageSizes = []string{"xl", "lg", "md", "sm", "xs"}
 
-// MediaPictures lists the pictures of a media item as rows: the largest of
+// mediaPictures lists the pictures of a media item as rows: the largest of
 // each shape the mediator has ("wss" wide, "sqr" square, "pnr" panorama,
 // "cvr" cover ...), named by the item's title and described by its
 // description.
-func MediaPictures(item model.MediaItem) []model.Result {
+func mediaPictures(item model.MediaItem) []model.Result {
 	shapes := slices.Sorted(maps.Keys(item.Images))
 	var out []model.Result
 	for _, shape := range shapes {
@@ -77,6 +80,47 @@ func MediaPictures(item model.MediaItem) []model.Result {
 		}
 	}
 	return out
+}
+
+// squareFile is the file of a square cover: what comes before its size, the
+// size, and what comes after.
+var squareFile = regexp.MustCompile(`^(.*_sqr(?:_\d+)?_)(xs|sm|md|lg|xl)(\.\w+)$`)
+
+// LargerSquares are the larger files a square cover may have, largest first;
+// none for any other picture. The mediator names the app only the md one (224
+// pixels), the site the lg one (342), and neither the xl one (600).
+func LargerSquares(url string) []string {
+	m := squareFile.FindStringSubmatch(url)
+	if m == nil {
+		return nil
+	}
+	var out []string
+	for _, size := range imageSizes[:slices.Index(imageSizes, m[2])] {
+		out = append(out, m[1]+size+m[3])
+	}
+	return out
+}
+
+// MediaPictures lists the pictures of a media item as rows: the largest of
+// each shape there is. With an error, the site did not say whether there is a
+// larger square one, and the one the mediator names stands.
+func (s *Service) MediaPictures(ctx context.Context, item model.MediaItem) ([]model.Result, error) {
+	rows := mediaPictures(item)
+	for i, r := range rows {
+		for _, u := range LargerSquares(r.FileURL) {
+			ok, err := s.HTTP.HasFile(ctx, u)
+			if err != nil {
+				return rows, err
+			}
+			if ok {
+				shape, _, _ := strings.Cut(r.Context, " ")
+				rows[i].Context = shape + " " + squareFile.FindStringSubmatch(u)[2]
+				rows[i].FileURL, rows[i].ImageURL = u, u
+				break
+			}
+		}
+	}
+	return rows, nil
 }
 
 // PickBest is the largest rendition of a media item: the highest frame, and of

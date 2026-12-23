@@ -237,6 +237,10 @@ func downloadFile(ctx context.Context, a *app.App, d remote.Download) error {
 		if _, ok := a.Skipped(d.URL); ok {
 			return nil
 		}
+		if p := (model.Picture{Role: d.Role}); d.Role != "" && a.SkipImage != nil && a.SkipImage(p) {
+			a.NoteSkipped(d.URL, p)
+			return nil
+		}
 	}
 	path, err := downloadURL(ctx, a, d)
 	if errors.Is(err, download.ErrSkipped) {
@@ -262,6 +266,7 @@ func downloadURL(ctx context.Context, a *app.App, d remote.Download) (string, er
 		job.Taken = func(name string) bool { return a.NameTaken(d.URL, name) }
 		if a.SkipImage != nil {
 			job.Keep = func(p model.Picture) bool {
+				p.Role = d.Role
 				if !a.SkipImage(p) {
 					return true
 				}

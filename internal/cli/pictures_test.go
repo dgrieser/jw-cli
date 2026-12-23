@@ -785,6 +785,160 @@ func TestPicturesSkipAll(t *testing.T) {
 	}
 }
 
+// The pictures of other articles on a page are left out without being asked
+// for, until they are wanted.
+func TestPicturesTeasers(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.article("1", "/img/own.jpg")
+	teasers := `<div class="youMayAlsoLike"><div class="synopsis sqs"><img src="/img/other.jpg" alt="Another"/></div></div></div>`
+	s.own[docPath+"1"] = strings.TrimSuffix(s.own[docPath+"1"], "</div>") + teasers
+	s.own[docPath+"2"] = `<div id="article"><header><h1>Word 2</h1></header><div class="bodyTxt"><p>Hid.</p></div>` + teasers
+	s.mustCrawl(t, dir)
+	folder := filepath.Join(dir, "library", "Glossary", "1")
+	rows := metadataRows(t, folder)
+	if len(rows) != 2 || rows[0].File != "own.jpg" || rows[0].Picture.Role != model.RoleIllustration ||
+		!rows[1].Skipped || rows[1].Picture.Role != model.RoleTeaser {
+		t.Errorf("rows %+v", rows)
+	}
+	if n := s.requests("/img/other.jpg"); n != 0 {
+		t.Errorf("asked for %d times", n)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "library", "Glossary", "2")); !os.IsNotExist(err) {
+		t.Errorf("a folder for an article without pictures of its own: %v", err)
+	}
+	s.mustCrawl(t, dir, "--teasers")
+	if rows = metadataRows(t, folder); rows[1].File != "other.jpg" || rows[1].Picture.Role != model.RoleTeaser {
+		t.Errorf("with --teasers: %+v", rows)
+	}
+	wantPicture(t, dir, "2", "other.jpg", "/img/other.jpg")
+	if out := s.mustCrawl(t, dir); !strings.Contains(out, "2 done before") || s.requests("/img/other.jpg") != 2 {
+		t.Errorf("%d requests\n%s", s.requests("/img/other.jpg"), out)
+	}
+}
+
+// coverSite is a media library of one video, whose square cover is there in
+// the sizes of there; the CDN refuses what it does not have.
+func coverSite(t *testing.T, there map[string]int) (base string, hits func(string) int) {
+	mux, mu, n := languagesMux(t), sync.Mutex{}, map[string]int{}
+	category := func(key, media string) {
+		mux.HandleFunc("/apis/mediator/v1/categories/E/"+key, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprintf(w, `{"category": {"key": %q, "name": %q, "type": "ondemand", "subcategories": [], "media": [%s]}}`, key, key, media)
+		})
+	}
+	item := func(host string) string {
+		return fmt.Sprintf(`{"languageAgnosticNaturalKey": "pub-abc_1_VIDEO", "type": "video", "title": "A Video", "files": [],
+			"images": {"sqr": {"md": "http://%[1]s/img/abc_univ_sqr_01_md.jpg"}, "pnr": {"lg": "http://%[1]s/img/abc_univ_pnr_01_lg.jpg"}}}`, host)
+	}
+	mux.HandleFunc("/apis/mediator/v1/categories/E", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"categories": [{"key": "Clips", "name": "Clips", "type": "ondemand", "subcategories": [], "media": []}]}`)
+	})
+	category("Clips", item("cdn.example"))
+	mux.HandleFunc("/apis/mediator/v1/media-items/E/pub-abc_1_VIDEO", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"media": [%s]}`, item(r.Host))
+	})
+	mux.HandleFunc("/img/", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		n[r.Method+" "+strings.TrimPrefix(r.URL.Path, "/img/")]++
+		side, ok := there[strings.TrimSuffix(r.URL.Path[strings.LastIndex(r.URL.Path, "_")+1:], ".jpg")]
+		if !ok {
+			w.Header().Set("Server", "AmazonS3")
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusForbidden)
+			fmt.Fprint(w, "<Error><Code>AccessDenied</Code></Error>")
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		fmt.Fprint(w, png(t, side, side))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return srv.URL, func(what string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return n[what]
+	}
+}
+
+// The square cover is saved in the largest size there is, and takes the place
+// of the smaller one an earlier version saved.
+func TestPicturesSquareCovers(t *testing.T) {
+	there := map[string]int{"md": 224}
+	base, hits := coverSite(t, there)
+	dir := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := runLocalCmd(t, base, append([]string{"--cache-ttl", "0", "-l", "en", "pictures", "media", "-d", dir}, args...)...)
+		if err != nil || strings.Contains(out, "left alone") {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return out
+	}
+	files := func() string {
+		var names []string
+		_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
+			if filepath.Ext(path) == ".jpg" {
+				names = append(names, filepath.Base(path))
+			}
+			return err
+		})
+		return strings.Join(names, " ")
+	}
+	// one that the site lists and does not have is not there; that is not
+	// the host refusing
+	if out := run(); !strings.Contains(out, "0 failed, 1 not there") || files() != "abc_univ_sqr_01_md.jpg" {
+		t.Fatalf("files %s\n%s", files(), out)
+	}
+	there["lg"] = 342
+	run("--refresh")
+	if got := files(); got != "abc_univ_pnr_01_lg.jpg abc_univ_sqr_01_lg.jpg" {
+		t.Fatalf("files %s", got)
+	}
+
+	// what an earlier version noted
+	state := filepath.Join(dir, stateFile)
+	age := func() {
+		t.Helper()
+		b, err := os.ReadFile(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(state, bytes.ReplaceAll(b, []byte(`,"r":1`), nil), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	age()
+	there["xl"] = 600
+	run("--skip", "small") // not wanted: the one that is here stays
+	if got := files(); got != "abc_univ_pnr_01_lg.jpg abc_univ_sqr_01_lg.jpg" {
+		t.Fatalf("files %s", got)
+	}
+	metas, _ := filepath.Glob(filepath.Join(dir, "media", "*", "*", metadataFile))
+	if len(metas) != 1 {
+		t.Fatalf("metadata %v", metas)
+	}
+	for _, r := range metadataRows(t, filepath.Dir(metas[0])) {
+		if r.RemovedSince != "" {
+			t.Errorf("marked as removed: %+v", r)
+		}
+	}
+	run()
+	if got := files(); got != "abc_univ_pnr_01_lg.jpg abc_univ_sqr_01_xl.jpg" {
+		t.Fatalf("files %s", got)
+	}
+	rows := metadataRows(t, filepath.Dir(metas[0]))
+	if len(rows) != 2 || rows[1].Context != "sqr xl" || rows[1].Picture.Width != 600 || rows[1].Picture.Role != model.RoleCover {
+		t.Errorf("rows %+v", rows)
+	}
+	heads, gets := hits("HEAD abc_univ_sqr_01_xl.jpg"), hits("GET abc_univ_pnr_01_lg.jpg")
+	if out := run(); !strings.Contains(out, "1 done before") || hits("HEAD abc_univ_sqr_01_xl.jpg") != heads || hits("GET abc_univ_pnr_01_lg.jpg") != gets {
+		t.Errorf("done, and asked again:\n%s", out)
+	}
+}
+
 func TestSplitCommand(t *testing.T) {
 	for _, cmd := range []string{"jw library lff/21", "jw article 'a b'", `jw site 'it'\''s'`} {
 		args, ok := splitCommand(cmd)

@@ -33,6 +33,9 @@ func writeListing(a *app.App, rs results.ResultSet, header string) error {
 			continue
 		}
 		role := pictureRole(rs.Kind)
+		if r.Picture != nil && r.Picture.Role != "" {
+			role = r.Picture.Role
+		}
 		if path, ok := a.Downloaded(r.FileURL); ok {
 			rs.Items[i].File = filepath.Base(path)
 			if r.Kind == "image" {

@@ -80,8 +80,12 @@ func ImageResult(img model.MediaAsset, context string) model.Result {
 	if meta != nil {
 		title = meta.Label()
 	}
-	return model.Result{
+	r := model.Result{
 		Kind: "image", Title: title, Context: context, Image: meta,
 		FileURL: img.URL, ImageURL: img.URL,
 	}
+	if img.Teaser {
+		r.Picture = &model.Picture{Role: model.RoleTeaser}
+	}
+	return r
 }
