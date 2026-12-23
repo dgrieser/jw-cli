@@ -3,6 +3,7 @@ package cli
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -232,8 +233,15 @@ func downloadFile(ctx context.Context, a *app.App, d remote.Download) error {
 		if _, ok := a.Downloaded(d.URL); ok {
 			return nil
 		}
+		// or left out by one
+		if _, ok := a.Skipped(d.URL); ok {
+			return nil
+		}
 	}
 	path, err := downloadURL(ctx, a, d)
+	if errors.Is(err, download.ErrSkipped) {
+		return nil
+	}
 	if err != nil {
 		if d.Wrap != "" {
 			return fmt.Errorf("%s: %w", d.Wrap, err)
@@ -252,6 +260,20 @@ func downloadURL(ctx context.Context, a *app.App, d remote.Download) (string, er
 	job := download.Job{URL: d.URL, Dir: d.Dir, Filename: d.Name, Checksum: d.Checksum, Size: d.Size, Image: d.Image}
 	if d.Image {
 		job.Taken = func(name string) bool { return a.NameTaken(d.URL, name) }
+		if a.SkipImage != nil {
+			job.Keep = func(p model.Picture) bool {
+				if !a.SkipImage(p) {
+					return true
+				}
+				a.NoteSkipped(d.URL, p)
+				return false
+			}
+		}
+	}
+	if a.Unsaved {
+		// a step of a longer command, which shows its own progress; the bar
+		// of a file of unknown length would spin on until the program ends
+		return download.Run(ctx, a.HTTP(), job, nil)
 	}
 	return download.Run(ctx, a.HTTP(), job, cliProgress(a.Stderr, d.Name, a.Text().DownloadingLabel))
 }

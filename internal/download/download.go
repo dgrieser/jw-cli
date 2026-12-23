@@ -4,6 +4,7 @@ package download
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
@@ -35,6 +36,10 @@ type Job struct {
 	// Image says a picture is expected: a page sent in its place, as a bot
 	// protection does, is not saved as one.
 	Image bool
+	// Keep, when set, is shown an image as its first bytes measure it; with
+	// false, the rest is not fetched, nothing is saved, and Run returns
+	// ErrSkipped.
+	Keep func(p model.Picture) bool
 	// Taken reports a name another file has, when Filename is not given: the
 	// file is then saved under that name with a number. Nil takes none.
 	Taken func(name string) bool
@@ -42,6 +47,12 @@ type Job struct {
 
 // ErrNotFile is an answer that is no picture where one was asked for.
 var ErrNotFile = errors.New("not a picture")
+
+// ErrSkipped is an image Keep did not want.
+var ErrSkipped = errors.New("skipped")
+
+// measureMax is how far into an image its pixel size is looked for.
+const measureMax = 1 << 20
 
 // errBroken is a file that broke off on its way or arrived damaged.
 var errBroken = errors.New("the download broke off")
@@ -111,6 +122,16 @@ func run(ctx context.Context, hc *httpx.Client, j Job, p Progress) (string, erro
 		}
 	}
 
+	var src io.Reader = body
+	if j.Image && j.Keep != nil && partial == 0 {
+		var head bytes.Buffer
+		pic := model.Picture{Bytes: max(resp.ContentLength, 0)}.Measure(io.TeeReader(io.LimitReader(body, measureMax), &head))
+		if !j.Keep(pic) {
+			return "", ErrSkipped
+		}
+		src = io.MultiReader(&head, body)
+	}
+
 	flags := os.O_CREATE | os.O_WRONLY
 	if partial > 0 {
 		flags |= os.O_APPEND
@@ -129,7 +150,7 @@ func run(ctx context.Context, hc *httpx.Client, j Job, p Progress) (string, erro
 	written := partial
 	buf := make([]byte, 128*1024)
 	for {
-		n, rerr := body.Read(buf)
+		n, rerr := src.Read(buf)
 		if n > 0 {
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				f.Close()

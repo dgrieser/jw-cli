@@ -572,6 +572,28 @@ listed. Each line is written as soon as it is so, so a run can be stopped
 - The folder holds one language, and remembers which: later runs need no `-l`.
 - A `.done` file of an earlier version is taken over.
 
+**It sorts them.** Every row of a `metadata.json` says what its file is, as
+`picture`, measured from the file (`width`, `height`, `bytes`):
+
+| | |
+|---|---|
+| `role` | `illustration` (an article's), `gallery` (the study bible's), `cover` (a video's or recording's) |
+| `size` | by the longer side: `thumbnail` (below 300 pixels), `small` (below 800), `medium` (below 1600), `large` |
+| `shape` | `square`, `landscape`, `portrait`, `panorama` (more than 2.2 times as wide as high) |
+
+`--skip` leaves out pictures of any of them, with commas or given again:
+
+```sh
+jw pictures -d bilder --skip thumbnail,small --skip panorama
+jw pictures -d bilder --skip cover           # nothing of the media library
+```
+
+A picture is left out if any of the words fits it, and only as much of it is
+fetched as its pixel size takes; its row stays, with `skipped`. The choice is
+the run's, not the folder's: give `--skip` every time, for a later run without
+it downloads what was left out. What is downloaded already stays. Folders of an
+earlier version are measured once, from the files.
+
 **It takes its time.** Each host is asked `--rate` (5) times a second at most.
 One that says it is busy (429, 503, a bot protection's page) or fails three
 times in a row is left alone — for 30 seconds, then longer, up to half an

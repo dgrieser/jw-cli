@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	pngenc "image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -634,6 +636,151 @@ func TestEndOfRun(t *testing.T) {
 	for _, c := range [][2]string{{"0", ""}, {"-5", ""}, {"soon", ""}, {"", "25:00"}, {"", "2026-01-01 05:00"}} {
 		if got, err := endOfRun(now, c[0], c[1]); err == nil {
 			t.Errorf("--for %q --until %q: %v", c[0], c[1], got)
+		}
+	}
+}
+
+// png is a picture of that size.
+func png(t *testing.T, w, h int) string {
+	t.Helper()
+	var b bytes.Buffer
+	if err := pngenc.Encode(&b, image.NewGray(image.Rect(0, 0, w, h))); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// sizedSite is a site whose first article has four pictures of known sizes.
+func sizedSite(t *testing.T) *pictureSite {
+	s := newPictureSite(t)
+	s.article("1", "/img/thumb.png", "/img/tall.png", "/img/wide.png", "/img/pano.png")
+	for name, body := range map[string]string{
+		"thumb": png(t, 200, 200), "tall": png(t, 400, 700), "wide": png(t, 1200, 675), "pano": png(t, 1800, 500),
+	} {
+		s.fail["/img/"+name+".png"] = func(_ int, w http.ResponseWriter) bool {
+			w.Header().Set("Content-Type", "image/png")
+			fmt.Fprint(w, body)
+			return true
+		}
+	}
+	return s
+}
+
+func metadataRows(t *testing.T, folder string) []model.Result {
+	t.Helper()
+	var rs results.ResultSet
+	b, err := os.ReadFile(filepath.Join(folder, metadataFile))
+	if err != nil || json.Unmarshal(b, &rs) != nil {
+		t.Fatalf("metadata: %v\n%s", err, b)
+	}
+	return rs.Items
+}
+
+// Every picture's metadata says what its file is.
+func TestPicturesMeasured(t *testing.T) {
+	s, dir := sizedSite(t), t.TempDir()
+	s.mustCrawl(t, dir)
+	folder := filepath.Join(dir, "library", "Glossary", "1")
+	check := func() {
+		t.Helper()
+		var got []string
+		for _, r := range metadataRows(t, folder) {
+			p := r.Picture
+			if p == nil || p.Bytes == 0 {
+				t.Fatalf("%s is not measured", r.File)
+			}
+			got = append(got, fmt.Sprintf("%s %s %s %s %dx%d", r.File, p.Role, p.Size, p.Shape, p.Width, p.Height))
+		}
+		want := []string{
+			"thumb.png illustration thumbnail square 200x200", "tall.png illustration small portrait 400x700",
+			"wide.png illustration medium landscape 1200x675", "pano.png illustration large panorama 1800x500",
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("got %q", got)
+		}
+	}
+	check()
+
+	// a folder of a version that did not measure is caught up on, from the
+	// files alone
+	path := filepath.Join(folder, metadataFile)
+	rs := results.ResultSet{Kind: "article-images", Items: metadataRows(t, folder)}
+	for i := range rs.Items {
+		rs.Items[i].Picture = nil
+	}
+	b, _ := json.Marshal(rs)
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(dir, stateFile)
+	b, _ = os.ReadFile(state)
+	if err := os.WriteFile(state, bytes.ReplaceAll(b, []byte(`,"measured":true`), nil), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.mustCrawl(t, dir)
+	check()
+	if n := s.requests("/img/wide.png"); n != 1 {
+		t.Errorf("downloaded %d times", n)
+	}
+}
+
+// What --skip leaves out is noted and not asked for again, until a run does
+// not skip it any more.
+func TestPicturesSkip(t *testing.T) {
+	s, dir := sizedSite(t), t.TempDir()
+	files := func() string {
+		names, _ := filepath.Glob(filepath.Join(dir, "library", "Glossary", "1", "*.png"))
+		for i := range names {
+			names[i] = filepath.Base(names[i])
+		}
+		return strings.Join(names, " ")
+	}
+	skip := []string{"--skip", "Thumbnail,portrait", "--skip", "large"}
+	if out := s.mustCrawl(t, dir, skip...); files() != "wide.png" || !strings.Contains(out, "3 pictures skipped") {
+		t.Fatalf("files %s\n%s", files(), out)
+	}
+	for _, r := range metadataRows(t, filepath.Join(dir, "library", "Glossary", "1")) {
+		if r.Picture == nil || r.Picture.Size == "" || r.Picture.Role != model.RoleIllustration || r.Skipped != (r.File == "") {
+			t.Errorf("row %+v, picture %+v", r, r.Picture)
+		}
+	}
+	s.mustCrawl(t, dir, skip...)
+	if n := s.requests("/img/thumb.png"); n != 1 {
+		t.Errorf("a picture left out was asked for %d times", n)
+	}
+	s.mustCrawl(t, dir, "--skip", "thumbnail")
+	if files() != "pano.png tall.png wide.png" {
+		t.Errorf("files %s", files())
+	}
+	// what is here stays
+	s.mustCrawl(t, dir, "--skip", "medium")
+	if files() != "pano.png tall.png thumb.png wide.png" {
+		t.Errorf("files %s", files())
+	}
+	for path, want := range map[string]int{"/img/wide.png": 1, "/img/thumb.png": 2, docPath + "1": 1} {
+		if n := s.requests(path); n != want {
+			t.Errorf("%s asked for %d times, want %d", path, n, want)
+		}
+	}
+}
+
+func TestPicturesSkipAll(t *testing.T) {
+	s, dir := sizedSite(t), t.TempDir()
+	all := []string{"--skip", "thumbnail,small,medium,large"}
+	s.mustCrawl(t, dir, all...)
+	if _, err := os.Stat(filepath.Join(dir, "library", "Glossary", "1")); !os.IsNotExist(err) {
+		t.Errorf("a folder without pictures: %v", err)
+	}
+	if out := s.mustCrawl(t, dir, all...); !strings.Contains(out, "2 done before") {
+		t.Errorf("output:\n%s", out)
+	}
+	s.mustCrawl(t, dir)
+	if rows := metadataRows(t, filepath.Join(dir, "library", "Glossary", "1")); len(rows) != 4 || rows[0].File != "thumb.png" {
+		t.Errorf("rows %+v", rows)
+	}
+	for skip, want := range map[string]string{"illustration": "leaves nothing", "tiny": "want any of"} {
+		if out, err := s.crawl(t, dir, "--skip", skip); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("--skip %s: %v\n%s", skip, err, out)
 		}
 	}
 }

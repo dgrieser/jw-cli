@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"github.com/dgrieser/jw-cli/internal/app"
 	"github.com/dgrieser/jw-cli/internal/httpx"
 	"github.com/dgrieser/jw-cli/internal/i18n"
+	"github.com/dgrieser/jw-cli/internal/model"
 	"github.com/dgrieser/jw-cli/internal/remote"
 	"github.com/dgrieser/jw-cli/internal/results"
 	"github.com/dgrieser/jw-cli/internal/service"
@@ -78,6 +80,7 @@ func newPicturesCmd(a *app.App) *cobra.Command {
 		perSec   float64
 		runFor   string
 		runUntil string
+		skip     []string
 	)
 	cmd := &cobra.Command{
 		Use:   "pictures [bible|library|media|site ...]",
@@ -111,6 +114,18 @@ longer each time (30 seconds up to half an hour, or as long as it asks for),
 and asked more slowly after that. What fails all the same is tried again at
 the end of the run and by the next ones.
 
+--skip leaves pictures out by what they are, any number of these words, with
+commas or the flag again:
+
+  role      illustration (articles), gallery (the study bible), cover (media)
+  size      thumbnail (the longer side below 300 pixels), small (below 800),
+            medium (below 1600), large
+  shape     square, landscape, portrait, panorama
+
+One that any of the words fits is left out; of it, only as much is fetched as
+its pixel size takes. What a run left out is remembered, and downloaded by a
+later run that does not skip it. What is here already stays.
+
 One folder holds one language, which it remembers too: a run without -l
 carries on in it. Two runs into the same folder do not get in each other's
 way: the second ends at once.
@@ -121,6 +136,7 @@ run tries again; 75 another run is at work in the folder; 130 stopped.
 Examples:
   jw pictures -l de -d bilder               everything, in German
   jw pictures media -n 20                   the first 20 videos' pictures
+  jw pictures -d bilder --skip thumbnail,small --skip cover
   jw pictures -d bilder --for 3600          an hour of it (or --for 1h30m)
   jw pictures -d bilder --until 06:00       until six in the morning
   0 1 * * *  jw pictures -d /srv/bilder --until 06:00 --quiet    in a crontab`,
@@ -138,6 +154,13 @@ Examples:
 			}
 			if perSec <= 0 {
 				return fmt.Errorf("--rate %v: want more than 0 requests a second", perSec)
+			}
+			skip, err := skipWords(skip)
+			if err != nil {
+				return err
+			}
+			if args = partsLeft(args, skip); len(args) == 0 {
+				return fmt.Errorf("--skip %s leaves nothing to download", strings.Join(skip, ","))
 			}
 			end, err := endOfRun(time.Now(), runFor, runUntil)
 			if err != nil {
@@ -178,7 +201,7 @@ Examples:
 				}
 			}
 			w := &pictureWalk{
-				a: a, ctx: ctx, cancel: cancel, dir: dir, state: state, limit: limit, refresh: refresh, quiet: quiet,
+				a: a, ctx: ctx, cancel: cancel, dir: dir, state: state, limit: limit, refresh: refresh, quiet: quiet, skip: skip,
 				globals: stepFlags(cmd), slots: make(chan struct{}, max(workers, 1)), seen: map[string]bool{},
 				progress: newPictureProgress(a.Stderr),
 			}
@@ -218,8 +241,60 @@ Examples:
 	fl.StringVar(&runFor, "for", "", "stop after this long: seconds (3600), or 90m, 1h30m")
 	fl.StringVar(&runUntil, "until", "", "stop at this time: 06:00 (the next one), or 2006-01-02 06:00")
 	fl.BoolVar(&refresh, "refresh", false, "start over now: check every listing, and what failed, again")
+	fl.StringSliceVar(&skip, "skip", nil, "leave out pictures of these roles, sizes or shapes: "+strings.Join(pictureWords(), ", "))
 	fl.BoolVarP(&quiet, "quiet", "q", false, "write only what failed and the summary, for a cron job")
 	return cmd
+}
+
+// pictureWords are the words --skip takes.
+func pictureWords() []string {
+	return slices.Concat(model.PictureRoles, model.PictureSizes, model.PictureShapes)
+}
+
+// skipWords checks the words of --skip.
+func skipWords(words []string) ([]string, error) {
+	var out []string
+	for _, w := range words {
+		w = strings.ToLower(strings.TrimSpace(w))
+		if w == "" {
+			continue
+		}
+		if !slices.Contains(pictureWords(), w) {
+			return nil, fmt.Errorf("--skip %q: want any of %s", w, strings.Join(pictureWords(), ", "))
+		}
+		out = append(out, w)
+	}
+	return out, nil
+}
+
+// partRoles are the parts whose pictures all have one role; jw.org's pages
+// lead to videos as well.
+var partRoles = map[string]string{
+	"bible":   model.RoleGallery,
+	"library": model.RoleIllustration,
+	"media":   model.RoleCover,
+}
+
+// partsLeft are the parts that have pictures of a role not skipped.
+func partsLeft(parts, skip []string) []string {
+	var out []string
+	for _, part := range parts {
+		if role := partRoles[part]; role == "" || !slices.Contains(skip, role) {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// itemRole is the role of the pictures of the item a command opens.
+func itemRole(command string) string {
+	switch {
+	case strings.HasPrefix(command, galleryCommand):
+		return model.RoleGallery
+	case strings.HasPrefix(command, "jw media info "):
+		return model.RoleCover
+	}
+	return model.RoleIllustration
 }
 
 // endOfRun is when a run started now ends: after span, or at until, the
@@ -295,6 +370,7 @@ type pictureWalk struct {
 	limit    int
 	refresh  bool
 	quiet    bool
+	skip     []string // roles, sizes and shapes left out
 	globals  []string
 	slots    chan struct{}
 	patience *httpx.Patience
@@ -332,6 +408,9 @@ type pictureItem struct {
 // once more what failed.
 func (w *pictureWalk) run(parts []string) error {
 	if err := w.language(); err != nil {
+		return err
+	}
+	if err := w.measure(); err != nil {
 		return err
 	}
 	for _, part := range parts {
@@ -474,6 +553,8 @@ func (w *pictureWalk) branch(command string, trail []string) bool {
 			continue
 		case isBranch(r.Command):
 			below = append(below, r)
+		case slices.Contains(w.skip, itemRole(r.Command)):
+			// not done, nor noted: a run that wants them finds them so
 		case !w.due(r.Command):
 			w.progress.update(func(p *pictureProgress) { p.before++ })
 		default:
@@ -578,6 +659,12 @@ func (w *pictureWalk) due(command string) bool {
 	it := w.state.item(command)
 	switch it.Status {
 	case itemDone:
+		// one left out that is not any more
+		for _, p := range it.Skipped {
+			if !p.Is(w.skip) {
+				return true
+			}
+		}
 		return strings.HasPrefix(command, galleryCommand) && it.At < w.pass
 	case itemFailed:
 		return w.refresh || time.Since(time.Unix(0, it.At)) >= retryAfterFailures(it.Fails, it.Gone)
@@ -638,9 +725,25 @@ func (w *pictureWalk) item(it pictureItem) {
 		return
 	}
 	have := picturesHere(folder, kept)
+	if kept.Skipped == nil {
+		kept.Skipped = map[string]model.Picture{}
+	}
 	fresh := 0
 	prepare := func(step *app.App) {
 		step.Keep(have)
+		if len(w.skip) > 0 {
+			step.SkipImage = func(p model.Picture) bool { return p.Is(w.skip) }
+		}
+		for url, p := range kept.Skipped {
+			if p.Is(w.skip) {
+				step.NoteSkipped(url, p)
+			}
+		}
+		step.OnSkip = func(url string, p model.Picture) {
+			kept.Skipped[url] = p
+			w.state.skipped(it.Command, url, p)
+			w.progress.update(func(p *pictureProgress) { p.skipped++ })
+		}
 		step.OnDownload = func(url, path string) {
 			fresh++
 			have[url] = path
@@ -665,13 +768,16 @@ func (w *pictureWalk) item(it pictureItem) {
 		}
 	}
 	if len(have) == 0 {
-		// nothing to keep: no pictures, or it failed, maybe for what the
-		// page says
+		// nothing to keep: no pictures, or none wanted, or it failed, maybe
+		// for what the page says
+		if err == nil {
+			_ = os.Remove(filepath.Join(folder, metadataFile))
+		}
 		_ = os.RemoveAll(filepath.Join(folder, pagesDir))
 		_ = os.Remove(folder)
 	}
 	switch {
-	case err == nil:
+	case err == nil && len(have) > 0:
 		w.state.itemDone(it.Command, rel)
 		if fresh == 0 && kept.Status == itemDone {
 			w.progress.update(func(p *pictureProgress) { p.before++ })
@@ -681,7 +787,7 @@ func (w *pictureWalk) item(it pictureItem) {
 		if !w.quiet {
 			w.say(w.a.Stdout, "%s\n", folder)
 		}
-	case noPictures(err):
+	case err == nil, noPictures(err):
 		w.state.itemDone(it.Command, "")
 		w.progress.update(func(p *pictureProgress) {
 			if kept.Status == itemDone {
@@ -711,11 +817,19 @@ func replaceMetadata(path, next string, whole bool, now time.Time) error {
 	if err := json.Unmarshal(b, &rs); err != nil {
 		return err
 	}
-	listed := map[string]bool{}
-	for _, r := range rs.Items {
-		listed[r.FileURL] = true
+	was := map[string]model.Result{}
+	for _, r := range old.Items {
+		was[r.FileURL] = r
 	}
+	listed := map[string]bool{}
 	kept := false
+	for i, r := range rs.Items {
+		listed[r.FileURL] = true
+		// what a file was that has gone elsewhere since
+		if p := was[r.FileURL].Picture; r.Picture == nil && r.File != "" && p != nil {
+			rs.Items[i].Picture, kept = p, true
+		}
+	}
 	for _, r := range old.Items {
 		if r.File == "" || listed[r.FileURL] {
 			continue
@@ -734,6 +848,59 @@ func replaceMetadata(path, next string, whole bool, now time.Time) error {
 		if err := os.WriteFile(next, append(b, '\n'), 0o644); err != nil {
 			return err
 		}
+	}
+	return os.Rename(next, path)
+}
+
+// measure notes in the metadata an earlier version wrote what each picture
+// is, from the files that are here; once for a folder.
+func (w *pictureWalk) measure() error {
+	if w.state.isMeasured() {
+		return nil
+	}
+	err := filepath.WalkDir(w.dir, func(path string, d fs.DirEntry, err error) error {
+		switch {
+		case w.ctx.Err() != nil:
+			return w.ctx.Err()
+		case err != nil:
+			return nil // not readable: nor is what is in it
+		case d.IsDir() && d.Name() == pagesDir:
+			return fs.SkipDir
+		case d.IsDir() || d.Name() != metadataFile:
+			return nil
+		}
+		return measureMetadata(path)
+	})
+	if err == nil {
+		w.state.setMeasured()
+	}
+	return err
+}
+
+func measureMetadata(path string) error {
+	var rs results.ResultSet
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &rs) != nil {
+		return nil //nolint:nilerr // not ours to mend
+	}
+	changed := false
+	for i, r := range rs.Items {
+		if r.Picture != nil || r.File == "" || r.Kind != "image" {
+			continue
+		}
+		if p, err := (model.Picture{Role: pictureRole(rs.Kind)}).MeasureFile(filepath.Join(filepath.Dir(path), r.File)); err == nil {
+			rs.Items[i].Picture, changed = &p, true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	if b, err = json.MarshalIndent(rs, "", "  "); err != nil {
+		return err
+	}
+	next := filepath.Join(filepath.Dir(path), "."+metadataFile)
+	if err := os.WriteFile(next, append(b, '\n'), 0o644); err != nil {
+		return err
 	}
 	return os.Rename(next, path)
 }

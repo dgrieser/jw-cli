@@ -30,6 +30,7 @@ type pictureProgress struct {
 	gone                 int // items and listings that are not there
 	unlisted             int // listings that failed
 	pictures             int // files saved
+	skipped              int // pictures left out (--skip)
 	before               int // items finished by an earlier run
 	listings             int // listings walked
 	running              int // items downloading now
@@ -158,6 +159,9 @@ func (p *pictureProgress) summary() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	s := fmt.Sprintf("%d with %d pictures, %d without, %d failed", p.saved, p.pictures, p.empty, p.failed+p.unlisted)
+	if p.skipped > 0 {
+		s += fmt.Sprintf(", %d pictures skipped", p.skipped)
+	}
 	if p.gone > 0 {
 		s += fmt.Sprintf(", %d not there", p.gone)
 	}

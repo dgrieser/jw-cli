@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dgrieser/jw-cli/internal/model"
 )
 
 // What jw pictures remembers of a folder, for good: a journal in it, one JSON
@@ -54,7 +56,7 @@ type stateLine struct {
 	// Part is the tree a walk of which was started or ended ("walk").
 	Part  string `json:"part,omitempty"`
 	Ended bool   `json:"ended,omitempty"`
-	// Command is the listing ("list") or the item ("item", "picture").
+	// Command is the listing ("list") or the item ("item", "picture", "skip").
 	Command string      `json:"c,omitempty"`
 	At      int64       `json:"at,omitempty"` // unix nanoseconds
 	Rows    []listedRow `json:"rows,omitempty"`
@@ -66,6 +68,10 @@ type stateLine struct {
 	Dir    string     `json:"d,omitempty"` // the item's folder, with slashes
 	URL    string     `json:"u,omitempty"` // a picture's, and its file's name
 	File   string     `json:"f,omitempty"`
+	// Picture is what is known of one left out ("skip").
+	Picture *model.Picture `json:"p,omitempty"`
+	// Measured heads a folder whose metadata says what each file is.
+	Measured bool `json:"measured,omitempty"`
 }
 
 type walkState struct {
@@ -85,7 +91,8 @@ type itemState struct {
 	Dir      string
 	Fails    int
 	Gone     bool
-	Pictures map[string]string // by URL, the file's name
+	Pictures map[string]string        // by URL, the file's name
+	Skipped  map[string]model.Picture // by URL, those left out
 }
 
 type pictureState struct {
@@ -96,10 +103,11 @@ type pictureState struct {
 	// onError is told, once, that the journal cannot be written
 	onError func(error)
 
-	lang  string
-	walks map[string]walkState
-	lists map[string]listState
-	items map[string]itemState
+	lang     string
+	measured bool
+	walks    map[string]walkState
+	lists    map[string]listState
+	items    map[string]itemState
 }
 
 func openPictureState(dir string) (*pictureState, error) {
@@ -183,7 +191,7 @@ func (s *pictureState) importDone(path string) error {
 func (s *pictureState) apply(l stateLine) {
 	switch l.Kind {
 	case "folder":
-		s.lang = l.Lang
+		s.lang, s.measured = l.Lang, l.Measured
 	case "walk":
 		s.walks[l.Part] = walkState{Started: l.At, Ended: l.Ended}
 	case "list":
@@ -208,6 +216,17 @@ func (s *pictureState) apply(l stateLine) {
 			it.Pictures = map[string]string{}
 		}
 		it.Pictures[l.URL], it.Dir = l.File, l.Dir
+		delete(it.Skipped, l.URL)
+		s.items[l.Command] = it
+	case "skip":
+		if l.Picture == nil {
+			return
+		}
+		it := s.items[l.Command]
+		if it.Skipped == nil {
+			it.Skipped = map[string]model.Picture{}
+		}
+		it.Skipped[l.URL] = *l.Picture
 		s.items[l.Command] = it
 	}
 }
@@ -216,7 +235,7 @@ func (s *pictureState) apply(l stateLine) {
 func (s *pictureState) live() int {
 	n := 1 + len(s.walks) + len(s.lists) + len(s.items)
 	for _, it := range s.items {
-		n += len(it.Pictures)
+		n += len(it.Pictures) + len(it.Skipped)
 	}
 	return n
 }
@@ -242,7 +261,7 @@ func (s *pictureState) rewrite(path string) (err error) {
 			err = enc.Encode(l)
 		}
 	}
-	put(stateLine{Kind: "folder", Version: stateVersion, Lang: s.lang})
+	put(stateLine{Kind: "folder", Version: stateVersion, Lang: s.lang, Measured: s.measured})
 	for _, part := range slices.Sorted(maps.Keys(s.walks)) {
 		put(stateLine{Kind: "walk", Part: part, At: s.walks[part].Started, Ended: s.walks[part].Ended})
 	}
@@ -254,6 +273,10 @@ func (s *pictureState) rewrite(path string) (err error) {
 		it := s.items[c]
 		for _, u := range slices.Sorted(maps.Keys(it.Pictures)) {
 			put(stateLine{Kind: "picture", Command: c, Dir: it.Dir, URL: u, File: it.Pictures[u]})
+		}
+		for _, u := range slices.Sorted(maps.Keys(it.Skipped)) {
+			p := it.Skipped[u]
+			put(stateLine{Kind: "skip", Command: c, URL: u, Picture: &p})
 		}
 		if it.Status != "" {
 			put(stateLine{Kind: "item", Command: c, Status: it.Status, At: it.At, Dir: it.Dir, Fails: it.Fails, Gone: it.Gone})
@@ -314,8 +337,20 @@ func (s *pictureState) setLanguage(symbol string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.lang != symbol {
-		s.note(stateLine{Kind: "folder", Version: stateVersion, Lang: symbol})
+		s.note(stateLine{Kind: "folder", Version: stateVersion, Lang: symbol, Measured: s.measured})
 	}
+}
+
+func (s *pictureState) isMeasured() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.measured
+}
+
+func (s *pictureState) setMeasured() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.note(stateLine{Kind: "folder", Version: stateVersion, Lang: s.lang, Measured: true})
 }
 
 // startPass is when the walk of a part under way was started: the one an
@@ -368,7 +403,7 @@ func (s *pictureState) item(command string) itemState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	it := s.items[command]
-	it.Pictures = maps.Clone(it.Pictures)
+	it.Pictures, it.Skipped = maps.Clone(it.Pictures), maps.Clone(it.Skipped)
 	return it
 }
 
@@ -376,6 +411,12 @@ func (s *pictureState) picture(command, dir, url, file string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.note(stateLine{Kind: "picture", Command: command, Dir: dir, URL: url, File: file})
+}
+
+func (s *pictureState) skipped(command, url string, p model.Picture) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.note(stateLine{Kind: "skip", Command: command, URL: url, Picture: &p})
 }
 
 func (s *pictureState) itemDone(command, dir string) {
