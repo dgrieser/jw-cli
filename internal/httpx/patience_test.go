@@ -194,4 +194,13 @@ func TestArchive(t *testing.T) {
 	if n := asked.Load(); n != 3 {
 		t.Errorf("a listing was archived: %d requests", n)
 	}
+	// without a cache as well
+	for range 2 {
+		if _, err := New(WithBaseURLs(BaseURLs{})).GetHTML(Fixed(ctx), up.URL+"/d/2"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := asked.Load(); n != 4 {
+		t.Errorf("without a cache, a fixed page was not archived: %d requests", n)
+	}
 }

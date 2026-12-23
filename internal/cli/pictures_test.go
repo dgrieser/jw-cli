@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"image"
 	pngenc "image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dgrieser/jw-cli/internal/app"
 	"github.com/dgrieser/jw-cli/internal/httpx"
 	"github.com/dgrieser/jw-cli/internal/model"
 	"github.com/dgrieser/jw-cli/internal/results"
@@ -426,7 +428,7 @@ func TestPicturesImportsDone(t *testing.T) {
 func TestPicturesGallery(t *testing.T) {
 	var mu sync.Mutex
 	hits := map[string]int{}
-	tiles := []string{"501"}
+	tiles, video := []string{"501"}, false
 	mux := bookDocsMux(t)
 	front := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -440,6 +442,9 @@ func TestPicturesGallery(t *testing.T) {
 			fmt.Fprint(w, `<html><body><div class="gallery"><h1>Matthew</h1><ul class="grid"><li class="chapterItem"><h2 class="chapterTitle">Matthew 1</h2></li>`)
 			for _, id := range tiles {
 				fmt.Fprintf(w, `<li class="tile"><a href="/de/wol/gallery/r10/lp-x/nwtsty/40/%s" class="galleryItem"><img src="/t" data-img-large-src="/img/%s.jpg"/></a><span class="title">T%s</span></li>`, id, id, id)
+			}
+			if video {
+				fmt.Fprint(w, `<li class="tile hasVideo"><a href="/de/wol/gallery/r10/lp-x/nwtsty/40/900" class="galleryItem"><img src="/t"/></a><span class="title">V</span></li>`)
 			}
 			fmt.Fprint(w, `</ul></div></body></html>`)
 		case item != r.URL.Path:
@@ -532,6 +537,27 @@ func TestPicturesGallery(t *testing.T) {
 	run()
 	if back := rows()["501.jpg"]; back.RemovedSince != "" || hits["/img/501.jpg"] != 1 {
 		t.Errorf("back on the site: %+v, downloaded %d times", back, hits["/img/501.jpg"])
+	}
+	list() // the last ones too
+	run()
+	for name, r := range rows() {
+		if r.RemovedSince == "" {
+			t.Errorf("%s is not marked", name)
+		}
+	}
+	list("501", "502")
+	run()
+	if back := rows()["501.jpg"]; back.RemovedSince != "" || hits["/img/501.jpg"] != 1 {
+		t.Errorf("back again: %+v, downloaded %d times", back, hits["/img/501.jpg"])
+	}
+
+	// a video's page is not needed for the pictures
+	mu.Lock()
+	video = true
+	mu.Unlock()
+	run()
+	if n := hits["/de/wol/gallery/r10/lp-x/nwtsty/40/900"]; n != 0 {
+		t.Errorf("a video's page was read %d times", n)
 	}
 }
 
@@ -843,6 +869,10 @@ func coverSite(t *testing.T, there map[string]int) (base string, hits func(strin
 		mu.Lock()
 		defer mu.Unlock()
 		n[r.Method+" "+strings.TrimPrefix(r.URL.Path, "/img/")]++
+		if there["busy"] > 0 && r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		side, ok := there[strings.TrimSuffix(r.URL.Path[strings.LastIndex(r.URL.Path, "_")+1:], ".jpg")]
 		if !ok {
 			w.Header().Set("Server", "AmazonS3")
@@ -936,6 +966,116 @@ func TestPicturesSquareCovers(t *testing.T) {
 	heads, gets := hits("HEAD abc_univ_sqr_01_xl.jpg"), hits("GET abc_univ_pnr_01_lg.jpg")
 	if out := run(); !strings.Contains(out, "1 done before") || hits("HEAD abc_univ_sqr_01_xl.jpg") != heads || hits("GET abc_univ_pnr_01_lg.jpg") != gets {
 		t.Errorf("done, and asked again:\n%s", out)
+	}
+}
+
+// Asking for a larger square cover fails; the other pictures are saved, and
+// the cover by the next run.
+func TestPicturesSquareCoverBusy(t *testing.T) {
+	there := map[string]int{"md": 224, "lg": 342, "busy": 1}
+	base, _ := coverSite(t, there)
+	dir := t.TempDir()
+	run := func() (string, error) {
+		return runLocalCmd(t, base, "--cache-ttl", "0", "-l", "en", "pictures", "media", "-d", dir)
+	}
+	saved := func(name string) bool {
+		found, _ := filepath.Glob(filepath.Join(dir, "media", "*", "*", name))
+		return len(found) == 1
+	}
+	if out, err := run(); err == nil || !saved("abc_univ_pnr_01_lg.jpg") || saved("abc_univ_sqr_01_md.jpg") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	there["busy"] = 0
+	if out, err := run(); err != nil || !saved("abc_univ_sqr_01_lg.jpg") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// A run killed after it downloaded what was left out before, and before it
+// wrote that into the metadata, leaves the item to be finished.
+func TestPicturesKilledBeforeMetadata(t *testing.T) {
+	s, dir := sizedSite(t), t.TempDir()
+	s.mustCrawl(t, dir, "--skip", "thumbnail")
+	folder := filepath.Join(dir, "library", "Glossary", "1")
+	if err := os.WriteFile(filepath.Join(folder, "thumb.png"), []byte(png(t, 200, 200)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(dir, stateFile))
+	var line string
+	for l := range strings.Lines(string(b)) {
+		if strings.Contains(l, `"k":"picture"`) && strings.Contains(l, "wide.png") {
+			line = strings.ReplaceAll(l, "wide.png", "thumb.png")
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, stateFile), append(b, line...), 0o644); err != nil || line == "" {
+		t.Fatal(err, line)
+	}
+	s.mustCrawl(t, dir)
+	if rows := metadataRows(t, folder); rows[0].File != "thumb.png" || rows[0].Skipped {
+		t.Errorf("row %+v", rows[0])
+	}
+	if out := s.mustCrawl(t, dir); !strings.Contains(out, "2 done before") || s.requests("/img/thumb.png") != 1 {
+		t.Errorf("%d requests\n%s", s.requests("/img/thumb.png"), out)
+	}
+}
+
+// What failed stays a failure when the time is up during its second try.
+func TestPicturesTimeUpInLastTry(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	s.fail["/img/rahab.jpg"] = func(n int, w http.ResponseWriter) bool {
+		if n > 5 {
+			time.Sleep(1200 * time.Millisecond)
+		}
+		w.WriteHeader(500)
+		return true
+	}
+	if out, err := s.crawl(t, dir, "--for", "1"); err == nil || !strings.Contains(out, "1 failed") {
+		t.Errorf("%v\n%s", err, out)
+	}
+}
+
+// Metadata that is not jw's, or of a jw that knows more, is let be.
+func TestPicturesForeignMetadata(t *testing.T) {
+	s, dir := newPictureSite(t), t.TempDir()
+	write := func(sub, extra string) (string, string) {
+		folder := filepath.Join(dir, filepath.FromSlash(sub))
+		if err := os.MkdirAll(folder, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(folder, "a.png"), []byte(png(t, 9, 9)), 0o644)
+		text := `{"kind":"article-images","items":[{"kind":"image","file":"a.png"` + extra + `}]}`
+		path := filepath.Join(folder, metadataFile)
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path, text
+	}
+	mine, mineText := write("holiday/2026", "")
+	newer, newerText := write("library/x/1", `,"rating":5`)
+	s.mustCrawl(t, dir)
+	for path, text := range map[string]string{mine: mineText, newer: newerText} {
+		if b, _ := os.ReadFile(path); string(b) != text {
+			t.Errorf("%s was rewritten:\n%s", path, b)
+		}
+	}
+}
+
+// --teasers with --skip illustration downloads the one and not the other.
+func TestPicturesOnlyTeasers(t *testing.T) {
+	s := newPictureSite(t)
+	s.article("1", "/img/own.jpg")
+	s.own[docPath+"1"] = strings.TrimSuffix(s.own[docPath+"1"], "</div>") + `<div class="synopsis"><img src="/img/other.jpg"/></div></div>`
+	dir := t.TempDir()
+	a := app.New(app.Flags{})
+	a.Stdout, a.Stderr = io.Discard, io.Discard
+	a.SkipImage = func(p model.Picture) bool { return p.Is([]string{model.RoleIllustration}) }
+	root := NewRootCmd(a)
+	root.SetArgs([]string{"--cache-dir", t.TempDir(), "--base-cdn", s.URL, "--base-jworg", s.URL, "--base-wol", s.URL, "-l", "en", "article", "1", "--download-images", "-d", dir})
+	if err := root.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	if s.requests("/img/own.jpg") != 0 || s.requests("/img/other.jpg") != 1 {
+		t.Errorf("own %d, other %d", s.requests("/img/own.jpg"), s.requests("/img/other.jpg"))
 	}
 }
 

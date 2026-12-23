@@ -209,10 +209,14 @@ Examples:
 					a.Flags.CacheTTL = refreshFresh
 				}
 			}
+			progressOut := a.Stderr
+			if quiet {
+				progressOut = io.Discard
+			}
 			w := &pictureWalk{
 				a: a, ctx: ctx, cancel: cancel, dir: dir, state: state, limit: limit, refresh: refresh, quiet: quiet, skip: skip,
 				globals: stepFlags(cmd), slots: make(chan struct{}, max(workers, 1)), seen: map[string]bool{},
-				progress: newPictureProgress(a.Stderr),
+				progress: newPictureProgress(progressOut),
 			}
 			w.patience = newPatience(perSec, ctx.Done())
 			w.patience.OnPause = w.paused
@@ -415,13 +419,17 @@ type pictureItem struct {
 }
 
 // run walks the parts, each from where the last run stopped, and then tries
-// once more what failed.
+// once more what failed. While the walk of one has not reached its end, those
+// that have are not walked again: short runs would never get past the first.
 func (w *pictureWalk) run(parts []string) error {
 	if err := w.language(); err != nil {
 		return err
 	}
 	if err := w.measure(); err != nil {
 		return err
+	}
+	if !w.refresh {
+		parts = w.state.unended(parts)
 	}
 	for _, part := range parts {
 		w.pass = w.state.startPass(part, w.refresh)
@@ -678,8 +686,9 @@ func (w *pictureWalk) due(command string) bool {
 	switch it.Status {
 	case itemDone:
 		// one left out that is not any more
-		for _, p := range it.Skipped {
-			if !p.Is(w.skip) {
+		for url, p := range it.Skipped {
+			// or whose download is not in the metadata yet
+			if _, ok := it.Pictures[url]; ok || !p.Is(w.skip) {
 				return true
 			}
 		}
@@ -805,6 +814,9 @@ func (w *pictureWalk) item(it pictureItem) {
 		// cut short: what is here is noted, the next run gets the rest
 		_ = os.Remove(meta)
 		_ = os.Remove(folder) // if nothing is in it
+		if w.last {           // it is still one that failed
+			w.progress.update(func(p *pictureProgress) { p.failed++ })
+		}
 		return
 	}
 	if _, serr := os.Stat(meta); serr == nil {
@@ -812,6 +824,12 @@ func (w *pictureWalk) item(it pictureItem) {
 			err = errors.Join(err, rerr)
 		} else {
 			w.dropReplaced(it.Command, folder, have)
+		}
+	}
+	if noPictures(err) {
+		// it had some, maybe
+		if rerr := markRemoved(filepath.Join(folder, metadataFile), time.Now()); rerr != nil {
+			err = rerr
 		}
 	}
 	if err == nil {
@@ -936,13 +954,47 @@ func replaceMetadata(path, next string, whole bool, now time.Time) error {
 	return os.Rename(next, path)
 }
 
+// markRemoved marks every picture in the metadata at path, if there is any, as
+// not listed any more.
+func markRemoved(path string, now time.Time) error {
+	var rs results.ResultSet
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &rs) != nil {
+		return nil //nolint:nilerr // nothing to mark
+	}
+	changed := false
+	for i, r := range rs.Items {
+		if r.File != "" && r.RemovedSince == "" {
+			rs.Items[i].RemovedSince, changed = now.UTC().Format(time.RFC3339), true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return writeMetadata(path, rs)
+}
+
+// writeMetadata puts rs in the place of the metadata at path, whole or not at
+// all.
+func writeMetadata(path string, rs results.ResultSet) error {
+	b, err := json.MarshalIndent(rs, "", "  ")
+	if err != nil {
+		return err
+	}
+	next := filepath.Join(filepath.Dir(path), "."+metadataFile)
+	if err := os.WriteFile(next, append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(next, path)
+}
+
 // measure notes in the metadata an earlier version wrote what each picture
 // is, from the files that are here; once for a folder.
 func (w *pictureWalk) measure() error {
 	if w.state.isMeasured() {
 		return nil
 	}
-	err := filepath.WalkDir(w.dir, func(path string, d fs.DirEntry, err error) error {
+	look := func(path string, d fs.DirEntry, err error) error {
 		switch {
 		case w.ctx.Err() != nil:
 			return w.ctx.Err()
@@ -954,18 +1006,28 @@ func (w *pictureWalk) measure() error {
 			return nil
 		}
 		return measureMetadata(path)
-	})
-	if err == nil {
-		w.state.setMeasured()
 	}
-	return err
+	// the rest of the folder is not ours
+	for part := range pictureRoots {
+		if err := filepath.WalkDir(filepath.Join(w.dir, part), look); err != nil {
+			return err
+		}
+	}
+	w.state.setMeasured()
+	return nil
 }
 
 func measureMetadata(path string) error {
 	var rs results.ResultSet
 	b, err := os.ReadFile(path)
-	if err != nil || json.Unmarshal(b, &rs) != nil {
+	if err != nil {
 		return nil //nolint:nilerr // not ours to mend
+	}
+	// one with more in it than is known here would lose that
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&rs) != nil || pictureRole(rs.Kind) == "" {
+		return nil
 	}
 	changed := false
 	for i, r := range rs.Items {
@@ -979,14 +1041,7 @@ func measureMetadata(path string) error {
 	if !changed {
 		return nil
 	}
-	if b, err = json.MarshalIndent(rs, "", "  "); err != nil {
-		return err
-	}
-	next := filepath.Join(filepath.Dir(path), "."+metadataFile)
-	if err := os.WriteFile(next, append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	return os.Rename(next, path)
+	return writeMetadata(path, rs)
 }
 
 // picturesHere are the pictures of an item that are in its folder, by URL
@@ -1037,6 +1092,9 @@ func isGone(err error) bool {
 		}
 		return true
 	}
+	if missingMedia.MatchString(err.Error()) {
+		return true
+	}
 	var said *remote.Error
 	if errors.As(err, &said) {
 		return strings.HasSuffix(said.Message, "HTTP 404") || strings.HasSuffix(said.Message, "HTTP 410")
@@ -1047,9 +1105,20 @@ func isGone(err error) bool {
 	return httpx.IsGone(err)
 }
 
+// missingMedia is how the media library says that it has no such entry, here
+// and from a jw serve.
+var missingMedia = regexp.MustCompile(`^(category "[^"]*"|media item "[^"]*") not found( in language \S+)?$`)
+
 // noPictures reports whether a step failed for want of pictures, which
 // finishes its item: here by the error itself, from a jw serve by its words.
 func noPictures(err error) bool {
+	if err == nil {
+		return false
+	}
+	// joined with another failure, that may be why there were none
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		return !slices.ContainsFunc(joined.Unwrap(), func(e error) bool { return !noPictures(e) })
+	}
 	var np noPicturesError
 	if errors.As(err, &np) || errors.Is(err, service.ErrNoBookDoc) {
 		return true

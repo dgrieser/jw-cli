@@ -42,7 +42,8 @@ func (c *Client) read(ctx context.Context, rawURL string, hdr http.Header) (*fet
 		if err != nil {
 			return nil, err
 		}
-		return &fetched{body: body, via: viaOf(resp)}, nil
+		// not cached, but maybe archived, which goes by the URL
+		return &fetched{body: body, via: viaOf(resp), e: entry{URL: rawURL}}, nil
 	}
 	id := entryID(key)
 	if c.later(ctx) {

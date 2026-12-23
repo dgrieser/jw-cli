@@ -41,6 +41,16 @@ const (
 	compactFrom = 1000
 )
 
+// lockFailed is what a lock that could not be taken comes to: nothing on a
+// file system that knows no locks, which goes without; anything else would
+// let two runs write the journal at once.
+func lockFailed(path string, err error) error {
+	if err == nil || errors.Is(err, errors.ErrUnsupported) {
+		return nil
+	}
+	return fmt.Errorf("cannot lock %s: %w", path, err)
+}
+
 // errLocked is a folder another run is at work in.
 var errLocked = errors.New("locked")
 
@@ -216,6 +226,9 @@ func (s *pictureState) apply(l stateLine) {
 		if l.Dir != "" {
 			it.Dir = l.Dir
 		}
+		if l.Status == itemDone {
+			maps.DeleteFunc(it.Skipped, func(url string, _ model.Picture) bool { return it.Pictures[url] != "" })
+		}
 		s.items[l.Command] = it
 	case "picture":
 		it := s.items[l.Command]
@@ -227,8 +240,9 @@ func (s *pictureState) apply(l stateLine) {
 		if it.Pictures == nil {
 			it.Pictures = map[string]string{}
 		}
+		// left out before, it stays noted so until the item is done: a run
+		// cut short in between has not written the metadata
 		it.Pictures[l.URL], it.Dir = l.File, l.Dir
-		delete(it.Skipped, l.URL)
 		s.items[l.Command] = it
 	case "skip":
 		if l.Picture == nil {
@@ -363,6 +377,23 @@ func (s *pictureState) setMeasured() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.note(stateLine{Kind: "folder", Version: stateVersion, Lang: s.lang, Measured: true})
+}
+
+// unended are the parts whose walk has not reached its end, or all of them
+// where every one has.
+func (s *pictureState) unended(parts []string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, part := range parts {
+		if !s.walks[part].Ended {
+			out = append(out, part)
+		}
+	}
+	if len(out) == 0 {
+		return parts
+	}
+	return out
 }
 
 // startPass is when the walk of a part under way was started: the one an

@@ -560,7 +560,8 @@ listed. Each line is written as soon as it is so, so a run can be stopped
   its files were moved away. The page its pictures are from is kept next to
   them (`pages/`, gzipped; not with `--server`, which reads the pages there).
 - A walk goes from the first listing to the last, over as many runs as it
-  takes. The run after its end starts the next walk, which checks every
+  takes, and no part is walked again before every one has been to its end. The
+  run after that starts the next walk, which checks every
   listing for what was added and downloads that. (What was added to a listing
   the walk has passed is found by the next walk. `--refresh` starts over at
   once; with short runs, not every time, or they never get to the end.)
