@@ -33,7 +33,7 @@ described or downloaded instead, as "jw article" and "jw media info" do.`,
 					return err
 				}
 				if images.wanted() {
-					return images.write(ctx, a, service.MediaPictures(mi), "media-images", mi.LANK, mi.Title)
+					return images.writeMedia(ctx, a, mi)
 				}
 				// the files it lists are numbered for jw download, which
 				// must then find them, not the listing this row came from

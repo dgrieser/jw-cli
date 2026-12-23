@@ -3,9 +3,12 @@
 package download
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -30,13 +33,45 @@ type Job struct {
 	Filename string // optional explicit name; default derived from response/URL
 	Checksum string // optional MD5 to verify
 	Size     int64  // expected size when known (for progress)
+	// Image says a picture is expected: a page sent in its place, as a bot
+	// protection does, is not saved as one.
+	Image bool
+	// Keep, when set, is shown an image as its first bytes measure it; with
+	// false, the rest is not fetched, nothing is saved, and Run returns
+	// ErrSkipped.
+	Keep func(p model.Picture) bool
+	// Taken reports a name another file has, when Filename is not given: the
+	// file is then saved under that name with a number. Nil takes none.
+	Taken func(name string) bool
 }
+
+// ErrNotFile is an answer that is no picture where one was asked for.
+var ErrNotFile = errors.New("not a picture")
+
+// ErrSkipped is an image Keep did not want.
+var ErrSkipped = errors.New("skipped")
+
+// measureMax is how far into an image its pixel size is looked for.
+const measureMax = 1 << 20
+
+// errBroken is a file that broke off on its way or arrived damaged.
+var errBroken = errors.New("the download broke off")
 
 // Progress is called as bytes arrive.
 type Progress func(written, total int64)
 
-// Run downloads the job and returns the final file path.
+// Run downloads the job and returns the final file path. A server that is busy
+// or fails is asked again, and so is a file that did not arrive whole.
 func Run(ctx context.Context, hc *httpx.Client, j Job, p Progress) (string, error) {
+	for try := 0; ; try++ {
+		path, err := run(ctx, hc, j, p)
+		if err == nil || !errors.Is(err, errBroken) && !errors.Is(err, ErrNotFile) || !hc.AskAgain(ctx, try) {
+			return path, err
+		}
+	}
+}
+
+func run(ctx context.Context, hc *httpx.Client, j Job, p Progress) (string, error) {
 	dir := j.Dir
 	if dir == "" {
 		dir = "."
@@ -45,11 +80,7 @@ func Run(ctx context.Context, hc *httpx.Client, j Job, p Progress) (string, erro
 		return "", err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, j.URL, nil)
-	if err != nil {
-		return "", err
-	}
-
+	hdr := http.Header{}
 	// resume a partial download if the name is already known
 	var partial int64
 	var partPath string
@@ -57,11 +88,11 @@ func Run(ctx context.Context, hc *httpx.Client, j Job, p Progress) (string, erro
 		partPath = filepath.Join(dir, j.Filename+".part")
 		if st, err := os.Stat(partPath); err == nil && st.Size() > 0 {
 			partial = st.Size()
-			req.Header.Set("Range", fmt.Sprintf("bytes=%d-", partial))
+			hdr.Set("Range", fmt.Sprintf("bytes=%d-", partial))
 		}
 	}
 
-	resp, err := hc.Do(req)
+	resp, err := hc.GetFile(ctx, j.URL, hdr)
 	if err != nil {
 		return "", err
 	}
@@ -77,11 +108,29 @@ func Run(ctx context.Context, hc *httpx.Client, j Job, p Progress) (string, erro
 
 	name := j.Filename
 	if name == "" {
-		name = filenameFor(resp, j.URL)
+		name = freeName(filenameFor(resp, j.URL), j.Taken)
 		partPath = filepath.Join(dir, name+".part")
 		partial = 0
 	}
 	final := filepath.Join(dir, name)
+
+	body := bufio.NewReaderSize(resp.Body, 4<<10)
+	if j.Image && partial == 0 {
+		head, _ := body.Peek(512)
+		if what := notImage(resp, head); what != "" {
+			return "", fmt.Errorf("download %s: %w but %s", j.URL, ErrNotFile, what)
+		}
+	}
+
+	var src io.Reader = body
+	if j.Image && j.Keep != nil && partial == 0 {
+		var head bytes.Buffer
+		pic := model.Picture{Bytes: max(resp.ContentLength, 0)}.Measure(io.TeeReader(io.LimitReader(body, measureMax), &head))
+		if !j.Keep(pic) {
+			return "", ErrSkipped
+		}
+		src = io.MultiReader(&head, body)
+	}
 
 	flags := os.O_CREATE | os.O_WRONLY
 	if partial > 0 {
@@ -101,7 +150,7 @@ func Run(ctx context.Context, hc *httpx.Client, j Job, p Progress) (string, erro
 	written := partial
 	buf := make([]byte, 128*1024)
 	for {
-		n, rerr := resp.Body.Read(buf)
+		n, rerr := src.Read(buf)
 		if n > 0 {
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				f.Close()
@@ -117,7 +166,10 @@ func Run(ctx context.Context, hc *httpx.Client, j Job, p Progress) (string, erro
 		}
 		if rerr != nil {
 			f.Close()
-			return "", fmt.Errorf("download %s: %w", j.URL, rerr)
+			if j.Filename == "" {
+				_ = os.Remove(partPath) // nothing resumes it
+			}
+			return "", fmt.Errorf("download %s: %w: %w", j.URL, errBroken, rerr)
 		}
 	}
 	if err := f.Close(); err != nil {
@@ -129,13 +181,40 @@ func Run(ctx context.Context, hc *httpx.Client, j Job, p Progress) (string, erro
 			// drop the corrupted partial so the next attempt starts clean
 			// instead of resuming from bad bytes
 			_ = os.Remove(partPath)
-			return "", err
+			return "", fmt.Errorf("%w: %w", errBroken, err)
 		}
 	}
 	if err := os.Rename(partPath, final); err != nil {
 		return "", err
 	}
 	return final, nil
+}
+
+// notImage says what an answer is that is no picture, "" for one that may be:
+// a page, an API's answer, nothing.
+func notImage(resp *http.Response, head []byte) string {
+	if len(head) == 0 {
+		return "an empty answer"
+	}
+	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if mt == "text/html" || mt == "application/json" || strings.HasPrefix(http.DetectContentType(head), "text/html") {
+		return "a page"
+	}
+	return ""
+}
+
+// freeName is name, or name with the first number that makes it one no other
+// file has.
+func freeName(name string, taken func(string) bool) string {
+	if taken == nil || !taken(name) {
+		return name
+	}
+	ext := path.Ext(name)
+	for n := 2; ; n++ {
+		if numbered := fmt.Sprintf("%s (%d)%s", strings.TrimSuffix(name, ext), n, ext); !taken(numbered) {
+			return numbered
+		}
+	}
 }
 
 func verifyMD5(path, want string) error {

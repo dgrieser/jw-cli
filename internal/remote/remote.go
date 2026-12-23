@@ -88,6 +88,11 @@ type Download struct {
 	// PathOnly reports the saved file by its bare path rather than the
 	// "Downloaded" line, as jw bible intro --download prints it.
 	PathOnly bool `json:"path_only,omitempty"`
+	// Image says a picture is expected; one that fails does not keep the
+	// others, or their listing, from being fetched.
+	Image bool `json:"image,omitempty"`
+	// Role is the picture's (model.Picture), where its listing does not say.
+	Role string `json:"role,omitempty"`
 }
 
 // Response is what the command did, and how it ended.
@@ -199,6 +204,15 @@ func (c *Client) Run(ctx context.Context, req Request) (Response, error) {
 	return out, nil
 }
 
+// ErrRefused is a server that does not run commands for this client: asking
+// again changes nothing.
+var ErrRefused = errors.New("refused")
+
+type refused string
+
+func (e refused) Error() string { return string(e) }
+func (e refused) Unwrap() error { return ErrRefused }
+
 // statusError words a refused request: the API's own error message where it
 // sent one.
 func statusError(base string, status int, body []byte) error {
@@ -213,11 +227,11 @@ func statusError(base string, status int, body []byte) error {
 	}
 	switch status {
 	case http.StatusUnauthorized:
-		return fmt.Errorf("jw serve at %s refused the request: %s\nset an API key of your account in $JW_SERVER_KEY (made on %s/account/keys)", base, msg, base)
+		return refused(fmt.Sprintf("jw serve at %s refused the request: %s\nset an API key of your account in $JW_SERVER_KEY (made on %s/account/keys)", base, msg, base))
 	case http.StatusForbidden:
-		return fmt.Errorf("jw serve at %s refused the request: %s", base, msg)
+		return refused(fmt.Sprintf("jw serve at %s refused the request: %s", base, msg))
 	case http.StatusNotFound, http.StatusMethodNotAllowed:
-		return fmt.Errorf("jw serve at %s does not run commands (HTTP %d): it is older than this client, or not jw serve", base, status)
+		return refused(fmt.Sprintf("jw serve at %s does not run commands (HTTP %d): it is older than this client, or not jw serve", base, status))
 	}
 	if msg == "" {
 		msg = http.StatusText(status)

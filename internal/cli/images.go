@@ -2,13 +2,17 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/spf13/cobra"
 
 	"github.com/dgrieser/jw-cli/internal/app"
 	"github.com/dgrieser/jw-cli/internal/model"
+	"github.com/dgrieser/jw-cli/internal/remote"
 	"github.com/dgrieser/jw-cli/internal/results"
+	"github.com/dgrieser/jw-cli/internal/service"
 )
 
 // imageFlags are the flags every command that shows something with pictures
@@ -50,15 +54,47 @@ func (f *imageFlags) write(ctx context.Context, a *app.App, pictures []model.Res
 		if len(files) == 0 {
 			return noPicturesError{fmt.Sprintf("%s: %s", header, a.Text().NoImages)}
 		}
-		if err := downloadAll(ctx, a, files, f.dir); err != nil {
-			return err
+		// one that fails keeps neither the others nor the listing back
+		var failed []error
+		for _, p := range files {
+			d := remote.Download{URL: p.FileURL, Checksum: p.Checksum, Size: p.Filesize, Dir: f.dir, Image: p.Kind == "image", Role: pictureRole(kind)}
+			if p.Picture != nil && p.Picture.Role != "" {
+				d.Role = p.Picture.Role
+			}
+			err := downloadFile(ctx, a, d)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				failed = append(failed, err)
+			}
 		}
-		if !f.meta {
-			return nil
+		if f.meta {
+			rs := results.ResultSet{Kind: kind, Query: query, Items: pictures, Detail: true}
+			if err := writeListing(a, rs, header); err != nil {
+				failed = append(failed, err)
+			}
 		}
+		return errors.Join(failed...)
 	}
 	rs := results.ResultSet{Kind: kind, Query: query, Items: pictures, Detail: f.meta}
 	return writeListing(a, rs, header)
+}
+
+// writeMedia is write for the thumbnails and covers of a media item.
+func (f *imageFlags) writeMedia(ctx context.Context, a *app.App, item model.MediaItem) error {
+	pictures, err := a.Service().MediaPictures(ctx, item)
+	// a listing makes do with the size the library names; a download is not
+	// to settle for it because the site was busy, and leaves that one for
+	// another time
+	if err != nil && f.download {
+		pictures = slices.DeleteFunc(pictures, func(p model.Result) bool { return len(service.LargerSquares(p.FileURL)) > 0 })
+		if len(pictures) == 0 {
+			return err
+		}
+		return errors.Join(err, f.write(ctx, a, pictures, "media-images", item.LANK, item.Title))
+	}
+	return f.write(ctx, a, pictures, "media-images", item.LANK, item.Title)
 }
 
 // noPicturesError is what --download-images answers for something without

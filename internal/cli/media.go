@@ -184,7 +184,7 @@ Examples:
 				return err
 			}
 			if images.wanted() {
-				return images.write(cmd.Context(), a, service.MediaPictures(item), "media-images", item.LANK, item.Title)
+				return images.writeMedia(cmd.Context(), a, item)
 			}
 			return writeMediaInfo(a, item)
 		},

@@ -32,7 +32,7 @@ func NewCached(hc *httpx.Client, cache *httpx.Cache) *Client {
 // ArticleByURL fetches and parses a www.jw.org article page.
 func (c *Client) ArticleByURL(ctx context.Context, pageURL string) (model.Article, error) {
 	var art model.Article
-	_, err := c.hc.GetHTMLChecked(ctx, pageURL, func(doc *goquery.Document) error {
+	_, err := c.hc.GetHTMLChecked(httpx.Fixed(ctx), pageURL, func(doc *goquery.Document) error {
 		art = parse(doc, c.hc.Base.JWOrg)
 		art.URL = pageURL
 		if art.HTML == "" {

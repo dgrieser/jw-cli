@@ -65,6 +65,14 @@ type Result struct {
 	// that lists it downloaded it (--download-images): next to the listing
 	// written with -f into the same folder.
 	File string `json:"file,omitempty"`
+	// Picture is what the file of a downloaded picture is: its role, size
+	// and shape. One jw pictures was told to leave out (--skip) has it too,
+	// with Skipped set and no File.
+	Picture *Picture `json:"picture,omitempty"`
+	Skipped bool     `json:"skipped,omitempty"`
+	// RemovedSince is when jw pictures first found a picture it has saved no
+	// longer listed on the site, RFC 3339; the row is as it last was.
+	RemovedSince string `json:"removedSince,omitempty"`
 }
 
 // SearchPage is one page of search or browse results.
@@ -455,6 +463,9 @@ type MediaAsset struct {
 	// Context is the text the picture illustrates: the paragraph its caption
 	// points to ("See paragraph 3"), else the paragraphs around it.
 	Context string `json:"context,omitempty"`
+	// Teaser is a picture that announces another article ("You May Also
+	// Like"), not one of the document's own.
+	Teaser bool `json:"teaser,omitempty"`
 }
 
 // Meta condenses the asset's metadata into the record a listing row carries.

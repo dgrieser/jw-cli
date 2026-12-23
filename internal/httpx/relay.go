@@ -292,15 +292,21 @@ func blocked(resp *http.Response, err error) (*http.Response, string) {
 	if len(head) == challengePeek {
 		return resp, "" // a page that size is no challenge
 	}
+	return resp, challenge(head)
+}
+
+// challenge reports why a small page is a bot protection's rather than the
+// one asked for, "" for a page that is not.
+func challenge(page []byte) string {
 	for _, m := range challengeMarkers {
-		if bytes.Contains(head, []byte(m)) {
-			return resp, "a bot protection's challenge"
+		if bytes.Contains(page, []byte(m)) {
+			return "a bot protection's challenge"
 		}
 	}
-	if jsWall(head) {
-		return resp, "a page that asks for JavaScript"
+	if jsWall(page) {
+		return "a page that asks for JavaScript"
 	}
-	return resp, ""
+	return ""
 }
 
 var (

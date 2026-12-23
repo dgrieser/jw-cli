@@ -3,6 +3,7 @@ package wol
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -125,7 +126,14 @@ func (c *Client) Library(ctx context.Context, cfg Config, kind, path string) (Li
 	}
 	u := c.url(cfg, kind, rest)
 	return httpx.Memo(ctx, c.cache, "library4-"+u, func(ctx context.Context) (LibraryPage, error) {
-		doc, err := c.hc.GetHTML(ctx, u)
+		doc, err := c.hc.GetHTMLChecked(ctx, u, func(doc *goquery.Document) error {
+			// a page of the library has its frame even where nothing is
+			// filed; one without is another page in its place
+			if doc.Find("#article, article, "+selLibDir+", input#contentTitle").Length() == 0 {
+				return fmt.Errorf("no library page at %s (page layout changed?)", u)
+			}
+			return nil
+		})
 		if err != nil {
 			return LibraryPage{}, err
 		}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/dgrieser/jw-cli/internal/app"
 	"github.com/dgrieser/jw-cli/internal/model"
+	"github.com/dgrieser/jw-cli/internal/remote"
 	"github.com/dgrieser/jw-cli/internal/render"
 	"github.com/dgrieser/jw-cli/internal/results"
 	"github.com/dgrieser/jw-cli/internal/service"
@@ -85,7 +86,7 @@ func tuiActions(ctx context.Context, a *app.App, lng model.Language) tui.Actions
 
 func tuiDownload(ctx context.Context, a *app.App, item model.Result) (string, error) {
 	if item.FileURL != "" {
-		return downloadURL(ctx, a, item.FileURL, item.Checksum, item.Filesize, "", "")
+		return downloadURL(ctx, a, remote.Download{URL: item.FileURL, Checksum: item.Checksum, Size: item.Filesize, Dir: "", Name: ""})
 	}
 	mi, ok, err := mediaOf(ctx, a, item)
 	if !ok {
@@ -98,7 +99,7 @@ func tuiDownload(ctx context.Context, a *app.App, item model.Result) (string, er
 	if err != nil {
 		return "", err
 	}
-	return downloadURL(ctx, a, file.URL, file.Checksum, file.Filesize, "", "")
+	return downloadURL(ctx, a, remote.Download{URL: file.URL, Checksum: file.Checksum, Size: file.Filesize, Dir: "", Name: ""})
 }
 
 // categoryFetcher pages through one mediator category ("" = root list).

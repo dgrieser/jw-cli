@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -94,6 +96,14 @@ type App struct {
 	// listing written after names each of its rows' file.
 	downloadedMu sync.Mutex
 	downloaded   map[string]string
+	kept         map[string]string // saved by an earlier run (Keep)
+	// SkipImage, when set, is asked about every picture before it is saved,
+	// OnSkip told of each it leaves out.
+	SkipImage func(p model.Picture) bool
+	OnSkip    func(url string, p model.Picture)
+	skipped   map[string]model.Picture
+	// OnDownload, when set, is told of every file saved, as it is.
+	OnDownload func(url, path string)
 	// shared says the service is someone else's — jw serve's — and is not
 	// the app's to close.
 	shared bool
@@ -458,17 +468,67 @@ func (a *App) WriteJSON(v any) error {
 // NoteDownload records that url was saved at path.
 func (a *App) NoteDownload(url, path string) {
 	a.downloadedMu.Lock()
-	defer a.downloadedMu.Unlock()
 	if a.downloaded == nil {
 		a.downloaded = map[string]string{}
 	}
 	a.downloaded[url] = path
+	a.downloadedMu.Unlock()
+	if a.OnDownload != nil {
+		a.OnDownload(url, path)
+	}
+}
+
+// Keep has the command take files, by URL the path an earlier run saved each
+// at, as downloaded: they are named in its listing, and not fetched again.
+func (a *App) Keep(files map[string]string) {
+	a.downloadedMu.Lock()
+	defer a.downloadedMu.Unlock()
+	a.kept = files
+}
+
+// NoteSkipped records that the picture at url is left out.
+func (a *App) NoteSkipped(url string, p model.Picture) {
+	a.downloadedMu.Lock()
+	if a.skipped == nil {
+		a.skipped = map[string]model.Picture{}
+	}
+	a.skipped[url] = p
+	a.downloadedMu.Unlock()
+	if a.OnSkip != nil {
+		a.OnSkip(url, p)
+	}
+}
+
+// Skipped is the picture at url as far as it is known, if it is left out.
+func (a *App) Skipped(url string) (model.Picture, bool) {
+	a.downloadedMu.Lock()
+	defer a.downloadedMu.Unlock()
+	p, ok := a.skipped[url]
+	return p, ok
+}
+
+// NameTaken reports whether a file saved for another URL than url is named
+// name.
+func (a *App) NameTaken(url, name string) bool {
+	a.downloadedMu.Lock()
+	defer a.downloadedMu.Unlock()
+	for _, files := range []map[string]string{a.downloaded, a.kept} {
+		for u, path := range files {
+			if u != url && strings.EqualFold(filepath.Base(path), name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Downloaded is where this command saved url, if it did.
 func (a *App) Downloaded(url string) (string, bool) {
 	a.downloadedMu.Lock()
 	defer a.downloadedMu.Unlock()
-	path, ok := a.downloaded[url]
+	if path, ok := a.downloaded[url]; ok {
+		return path, true
+	}
+	path, ok := a.kept[url]
 	return path, ok
 }

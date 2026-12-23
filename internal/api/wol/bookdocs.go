@@ -229,13 +229,14 @@ func FactKey(label string) string {
 // are the books that have one, under the part of the bible they are in.
 func (c *Client) Gallery(ctx context.Context, pageURL string) (model.BookGallery, error) {
 	return httpx.Memo(ctx, c.cache, "bookgallery1-"+pageURL, func(ctx context.Context) (model.BookGallery, error) {
-		doc, err := c.hc.GetHTML(ctx, pageURL)
-		if err != nil {
+		var g model.BookGallery
+		if _, err := c.hc.GetHTMLChecked(ctx, pageURL, func(doc *goquery.Document) error {
+			if g = parseGallery(doc, c.hc.Base.WOL); len(g.Groups) == 0 {
+				return fmt.Errorf("no gallery items at %s (page layout changed?)", pageURL)
+			}
+			return nil
+		}); err != nil {
 			return model.BookGallery{}, err
-		}
-		g := parseGallery(doc, c.hc.Base.WOL)
-		if len(g.Groups) == 0 {
-			return model.BookGallery{}, fmt.Errorf("no gallery items at %s (page layout changed?)", pageURL)
 		}
 		g.URL = pageURL
 		return g, nil

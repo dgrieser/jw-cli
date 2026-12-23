@@ -1,9 +1,11 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	htmlpkg "html"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -245,22 +247,27 @@ Examples:
 				return err
 			}
 			items := galleryResults(g)
-			if images.meta {
-				items = a.Service().WithGalleryPages(cmd.Context(), lng, items)
-			}
 			if images.download {
-				var pictures []model.Result
-				for _, it := range items {
-					if it.Kind == "image" {
-						pictures = append(pictures, it)
-					}
-				}
-				items = pictures
+				// before their pages are read: a video's is not needed
+				items = slices.DeleteFunc(items, func(r model.Result) bool { return r.Kind != "image" })
+			}
+			var metaErr error
+			if images.meta {
+				items, metaErr = a.Service().WithGalleryPages(cmd.Context(), lng, items)
 			}
 			if format == render.JSON && !images.wanted() {
 				return a.WriteJSON(g)
 			}
-			return images.write(cmd.Context(), a, items, "bible-gallery", strings.Join(args, " "), g.Title)
+			err = images.write(cmd.Context(), a, items, "bible-gallery", strings.Join(args, " "), g.Title)
+			if metaErr == nil {
+				return err
+			}
+			if images.download {
+				// what is saved is saved, without all that is known about it
+				return errors.Join(err, metaErr)
+			}
+			fmt.Fprintf(a.Stderr, "warning: %v\n", metaErr)
+			return err
 		},
 	}
 	editionFlag(cmd, &edition)

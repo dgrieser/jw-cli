@@ -44,17 +44,23 @@ func (c *Client) GalleryItem(ctx context.Context, itemURL string) (model.MediaAs
 	if i := strings.IndexByte(fetchURL, '#'); i >= 0 {
 		fetchURL = fetchURL[:i]
 	}
-	asset, err := httpx.Memo(ctx, c.cache, "gallery4-"+fetchURL, func(ctx context.Context) (model.MediaAsset, error) {
-		doc, err := c.hc.GetHTML(ctx, fetchURL)
-		if err != nil {
-			return model.MediaAsset{}, err
-		}
-		asset, err := parseGalleryItem(doc.Selection, c.hc.Base.WOL)
-		if err != nil {
-			return model.MediaAsset{}, fmt.Errorf("read gallery item %s: %w", itemURL, err)
-		}
-		return asset, nil
-	})
+	read := func(ctx context.Context) (asset model.MediaAsset, err error) {
+		_, err = c.hc.GetHTMLChecked(httpx.Fixed(ctx), fetchURL, func(doc *goquery.Document) error {
+			var err error
+			if asset, err = parseGalleryItem(doc.Selection, c.hc.Base.WOL); err != nil {
+				return fmt.Errorf("read gallery item %s: %w", itemURL, err)
+			}
+			return nil
+		})
+		return asset, err
+	}
+	var asset model.MediaAsset
+	var err error
+	if httpx.Archiving(ctx) {
+		asset, err = read(ctx) // the archive is to have the page itself
+	} else {
+		asset, err = httpx.Memo(ctx, c.cache, "gallery4-"+fetchURL, read)
+	}
 	if err != nil {
 		return model.MediaAsset{}, err
 	}

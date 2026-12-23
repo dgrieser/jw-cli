@@ -11,6 +11,7 @@ import (
 	"golang.org/x/net/html"
 
 	"github.com/dgrieser/jw-cli/internal/htmlx"
+	"github.com/dgrieser/jw-cli/internal/httpx"
 	"github.com/dgrieser/jw-cli/internal/model"
 )
 
@@ -22,19 +23,19 @@ func (c *Client) Document(ctx context.Context, cfg Config, docid int) (model.Art
 // DocumentByURL fetches and parses any wol document page (including finder
 // redirect URLs from search results).
 func (c *Client) DocumentByURL(ctx context.Context, pageURL string) (model.Article, error) {
-	doc, err := c.documentPage(ctx, pageURL)
-	if err != nil {
-		return model.Article{}, err
-	}
-	art := parseDocument(doc, c.hc.Base.WOL)
-	art.URL = pageURL
-	if art.DocID == 0 {
-		art.DocID = docIDFromURL(pageURL)
-	}
-	if art.HTML == "" {
-		return art, fmt.Errorf("no article content found at %s", pageURL)
-	}
-	return art, nil
+	var art model.Article
+	_, err := c.hc.GetHTMLChecked(httpx.Fixed(ctx), pageURL, func(doc *goquery.Document) error {
+		art = parseDocument(doc, c.hc.Base.WOL)
+		art.URL = pageURL
+		if art.DocID == 0 {
+			art.DocID = docIDFromURL(pageURL)
+		}
+		if art.HTML == "" {
+			return fmt.Errorf("no article content found at %s", pageURL)
+		}
+		return nil
+	})
+	return art, err
 }
 
 // documentPage fetches a document page. The response cache keeps it, so the

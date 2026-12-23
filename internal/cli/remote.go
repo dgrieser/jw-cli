@@ -225,6 +225,7 @@ func runRemote(ctx context.Context, a *app.App, cmd *cobra.Command, args []strin
 // replay carries out what a command did on the server, in order, the way the
 // command does it when it runs here.
 func replay(ctx context.Context, a *app.App, events []remote.Event) error {
+	var failed []error // pictures, which keep nothing else back (imageFlags)
 	for _, e := range events {
 		var err error
 		switch e.Kind {
@@ -251,6 +252,9 @@ func replay(ctx context.Context, a *app.App, events []remote.Event) error {
 				return errors.New("jw serve sent a download without its file")
 			}
 			err = downloadFile(ctx, a, *e.Download)
+			if err != nil && e.Download.Image && ctx.Err() == nil {
+				failed, err = append(failed, err), nil
+			}
 		default:
 			return fmt.Errorf("jw serve sent %q, which this client does not know: update it", e.Kind)
 		}
@@ -258,7 +262,7 @@ func replay(ctx context.Context, a *app.App, events []remote.Event) error {
 			return err
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // remoteOutput runs a command line on the server for what it writes: the

@@ -29,8 +29,23 @@ func writeListing(a *app.App, rs results.ResultSet, header string) error {
 	// what this command downloaded is named on its row: on the client, where
 	// the files are, for a command run on jw serve
 	for i, r := range rs.Items {
-		if path, ok := a.Downloaded(r.FileURL); ok && r.FileURL != "" {
+		if r.FileURL == "" {
+			continue
+		}
+		role := pictureRole(rs.Kind)
+		if r.Picture != nil && r.Picture.Role != "" {
+			role = r.Picture.Role
+		}
+		if path, ok := a.Downloaded(r.FileURL); ok {
 			rs.Items[i].File = filepath.Base(path)
+			if r.Kind == "image" {
+				if p, err := (model.Picture{Role: role}).MeasureFile(path); err == nil {
+					rs.Items[i].Picture = &p
+				}
+			}
+		} else if p, ok := a.Skipped(r.FileURL); ok {
+			p.Role = role
+			rs.Items[i].Picture, rs.Items[i].Skipped = &p, true
 		}
 	}
 	// Save numbers and stamps rs itself, so what is printed is what was saved
@@ -65,6 +80,19 @@ func writeListing(a *app.App, rs results.ResultSet, header string) error {
 		}
 	}
 	return a.Write(b.String())
+}
+
+// pictureRole is the role of the pictures a listing of that kind lists.
+func pictureRole(kind string) string {
+	switch kind {
+	case "bible-gallery", "bible-media":
+		return model.RoleGallery
+	case "media-images":
+		return model.RoleCover
+	case "article-images":
+		return model.RoleIllustration
+	}
+	return ""
 }
 
 // writeComposed prints a document the CLI puts together itself — a media
